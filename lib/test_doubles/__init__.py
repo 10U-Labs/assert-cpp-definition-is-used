@@ -14,6 +14,7 @@ SOURCE = "/work/src/main.cpp"
 BUNDLED = "/bundled/libclang.so"
 NOT_A_LIBRARY = "/work/notes.txt"
 TOO_OLD = "/opt/libclang-3.so"
+UNLISTED_KIND = 437
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,7 @@ class Facts:
 
 @dataclass(eq=False)
 class FakeCursor:
-    kind: CursorKind
+    listed: CursorKind | None
     spelling: str = ""
     usr: str = ""
     location: FakeLocation = field(default_factory=FakeLocation)
@@ -72,6 +73,12 @@ class FakeCursor:
         for child in self.children:
             if child.parent is None:
                 child.parent = self
+
+    @property
+    def kind(self) -> CursorKind:
+        if self.listed is None:
+            raise ValueError(f"Unknown template argument kind {UNLISTED_KIND}")
+        return self.listed
 
     @property
     def semantic_parent(self) -> FakeCursor:
@@ -237,6 +244,10 @@ def reference(
         children=list(children),
         facts=Facts(referenced=target, **facts),
     )
+
+
+def unlisted(*children: FakeCursor, spelling: str = "") -> FakeCursor:
+    return FakeCursor(None, spelling, children=list(children))
 
 
 def translation_unit(

@@ -102,6 +102,12 @@ keeps the parse from tripping over flags or language features the bundled
 version does not know. A unit that does not parse is an error, not a
 skipped file, because whatever it alone uses would be reported as dead.
 
+The bundled Python bindings do not list every kind of node libclang can
+hand back: they miss the `flag_enum` attribute, which standard library
+headers use, and every kind added after LLVM 18. A node of a kind they do
+not list is searched for references inside a definition and passed over
+outside one, as an unexposed node is.
+
 ## What a definition is
 
 Every one of these is checked:

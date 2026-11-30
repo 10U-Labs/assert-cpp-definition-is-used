@@ -20,6 +20,7 @@ COROUTINE = {"include/coro.h": CORO_HEADER, "src/main.cpp": "coroutine/main.cpp"
 DEPENDENT = {"src/main.cpp": "dependent/main.cpp"}
 DATA_MEMBER = {"src/main.cpp": "data_member/main.cpp"}
 KINDS = {"src/main.cpp": "kinds/main.cpp"}
+FLAG_ENUM = {"src/main.cpp": "flag_enum/main.cpp"}
 ROOTS = {
     "include/api.h": "roots/api.h",
     "include/empty.h": "roots/empty.h",

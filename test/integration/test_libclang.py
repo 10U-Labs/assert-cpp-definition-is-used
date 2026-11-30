@@ -4,7 +4,7 @@ import os
 from typing import TYPE_CHECKING
 
 import pytest
-from test_trees import BROKEN, COROUTINE, MISSING_UNIT, ROOTS, WIDE
+from test_trees import BROKEN, COROUTINE, FLAG_ENUM, MISSING_UNIT, ROOTS, WIDE
 
 from assert_cpp_definition_is_used.scanner import ScanError, load
 
@@ -139,3 +139,13 @@ class TestScanOfOtherSamples:
 
     def test_a_missing_source_file_is_collected(self, scan_of: ScanOf) -> None:
         assert "cannot parse" in scan_of(MISSING_UNIT, 1, ()).errors[0]
+
+
+@pytest.mark.integration
+class TestBindings:
+    def test_a_node_of_a_kind_they_do_not_list_is_walked_past(self, scan_of: ScanOf) -> None:
+        assert _dead_names(scan_of(FLAG_ENUM, 1, ())) == {"Flags::B"}
+
+    @pytest.mark.usefixtures("newer_bindings")
+    def test_ones_that_pass_from_result_a_cursor_report_the_same(self, scan_of: ScanOf) -> None:
+        assert _dead_names(scan_of(WIDE, 1, ())) == WIDE_DEAD

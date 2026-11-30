@@ -16,6 +16,7 @@ from test_doubles import (
     entity,
     reference,
     translation_unit,
+    unlisted,
 )
 
 from assert_cpp_definition_is_used.scanner import (
@@ -408,6 +409,29 @@ class TestReferences:
 
     def test_a_reference_to_nothing_is_not_followed(self) -> None:
         assert "c:@ping" not in _in_ping(reference(K.TYPE_REF, None)).graph.edges
+
+
+@pytest.mark.unit
+class TestKindsTheBindingsDoNotList:
+    def test_the_entities_after_one_at_file_scope_are_walked(self) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping", definition=True)
+        assert "c:@ping" in _walked(unlisted(), ping).definitions
+
+    def test_the_enumerators_beside_one_are_walked(self) -> None:
+        green = entity(K.ENUM_CONSTANT_DECL, "Green", definition=True)
+        assert "c:@Green" in _walked(entity(K.ENUM_DECL, "Color", unlisted(), green)).definitions
+
+    def test_what_one_in_a_body_holds_is_searched(self) -> None:
+        held = unlisted(reference(K.CALL_EXPR, PONG))
+        assert _in_ping(held).graph.edges["c:@ping"] == {"c:@pong"}
+
+    def test_a_declaration_of_one_is_not_followed(self) -> None:
+        assert "c:@ping" not in _in_ping(reference(K.DECL_REF_EXPR, unlisted())).graph.edges
+
+    def test_a_scope_of_one_is_named_by_its_spelling(self) -> None:
+        inner = entity(K.FUNCTION_DECL, "inner")
+        unlisted(inner, spelling="outer")
+        assert qualified_name(_cursor(inner)) == "outer::inner"
 
 
 @pytest.mark.unit

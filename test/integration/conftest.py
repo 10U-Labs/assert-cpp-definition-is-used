@@ -4,6 +4,7 @@ import os
 from typing import TYPE_CHECKING
 
 import pytest
+from clang.cindex import Cursor
 
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
 
@@ -28,3 +29,13 @@ def scan_of_fixture(write_tree: WriteTree) -> ScanOf:
         return scan(read_units("build", [source], []), request, jobs)
 
     return scanned
+
+
+@pytest.fixture(name="newer_bindings")
+def newer_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = Cursor.from_result
+
+    def from_result(result: Cursor, argument: Cursor) -> Cursor | None:
+        return original(result, None, (argument,))
+
+    monkeypatch.setattr(Cursor, "from_result", staticmethod(from_result))

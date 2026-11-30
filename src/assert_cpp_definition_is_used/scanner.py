@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import fnmatch
+import inspect
 import json
 import os
 import shlex
@@ -287,6 +288,13 @@ class Scan:
         return sorted(found, key=lambda d: (d.path, d.line, d.column, d.name))
 
 
+def _kind(cursor: Cursor) -> CursorKind | None:
+    try:
+        return cursor.kind
+    except ValueError:
+        return None
+
+
 def _function(
     handle: ctypes.CDLL, name: str, restype: type[Cursor | ctypes.c_int]
 ) -> Callable[[Cursor], Any]:
@@ -299,12 +307,14 @@ class Library:
         self._specialized = _function(handle, "clang_getSpecializedCursorTemplate", Cursor)
         self._binary = _function(handle, "clang_getCursorBinaryOperatorKind", ctypes.c_int)
         self._unary = _function(handle, "clang_getCursorUnaryOperatorKind", ctypes.c_int)
+        self._from_result: Callable[..., Cursor | None] = Cursor.from_result
+        self._two_arguments = len(inspect.signature(self._from_result).parameters) == 2
 
     def specialized(self, cursor: Cursor) -> Cursor | None:
-        found: Cursor | None = Cursor.from_result(
-            self._specialized(cursor), self._specialized, (cursor,)
-        )
-        return found
+        found = self._specialized(cursor)
+        if self._two_arguments:
+            return self._from_result(found, cursor)
+        return self._from_result(found, self._specialized, (cursor,))
 
     def operator(self, cursor: Cursor) -> str | None:
         if cursor.kind == K.UNARY_OPERATOR:
@@ -415,7 +425,7 @@ def _anonymous(spelling: str) -> bool:
 
 
 def _scope_name(cursor: Cursor) -> str | None:
-    if cursor.kind == K.NAMESPACE:
+    if _kind(cursor) == K.NAMESPACE:
         return cursor.spelling or "(anonymous namespace)"
     return None if _anonymous(cursor.spelling) else cursor.spelling
 
@@ -423,7 +433,7 @@ def _scope_name(cursor: Cursor) -> str | None:
 def qualified_name(cursor: Cursor) -> str:
     parts = [cursor.spelling]
     parent = cursor.semantic_parent
-    while parent.kind != K.TRANSLATION_UNIT:
+    while _kind(parent) != K.TRANSLATION_UNIT:
         name = _scope_name(parent)
         if name is not None:
             parts.append(name)
@@ -470,7 +480,7 @@ class Walker:
         if found is None:
             keys = {cache, self._key(referenced, self.pattern(referenced))}
             parent = referenced.semantic_parent
-            if parent.kind in CLASS_KINDS:
+            if _kind(parent) in CLASS_KINDS:
                 keys.add(self._key(parent, self.pattern(parent)))
             found = tuple(sorted(keys))
             self.caches.targets[cache] = found
@@ -482,7 +492,7 @@ class Walker:
             return self.pattern(template)
         usr = cursor.get_usr()
         parent = cursor.semantic_parent
-        if parent.kind not in CLASS_KINDS:
+        if _kind(parent) not in CLASS_KINDS:
             return usr
         parent_usr = parent.get_usr()
         parent_pattern = self.pattern(parent)
@@ -494,7 +504,7 @@ class Walker:
         template = self.library.specialized(cursor)
         if template is None:
             return None
-        if cursor.kind in CLASS_KINDS and cursor.location != template.location:
+        if _kind(cursor) in CLASS_KINDS and cursor.location != template.location:
             return None
         return template
 
@@ -523,7 +533,7 @@ class Walker:
 
     def _scope(self, cursor: Cursor, owner: str | None) -> None:
         for child in cursor.get_children():
-            kind = child.kind
+            kind = _kind(child)
             if kind in SCOPE_KINDS:
                 self._scope(child, None)
             elif kind in ENTITY_KINDS:
@@ -558,7 +568,7 @@ class Walker:
             if _constructs(cursor):
                 self.scan.graph.link(enclosing, (key,))
         if cursor.is_definition() and not _anonymous(spelling) and self._reported(path):
-            labels = MEMBER_LABELS if cursor.semantic_parent.kind in CLASS_KINDS else LABELS
+            labels = MEMBER_LABELS if _kind(cursor.semantic_parent) in CLASS_KINDS else LABELS
             location = cursor.location
             self.scan.definitions.setdefault(
                 key,
@@ -585,17 +595,17 @@ class Walker:
             self._references(child, key)
         if cursor.kind == K.VAR_DECL and cursor.is_definition() and self._initializes(cursor):
             self.scan.roots.initialized.add(key)
-        if cursor.kind in FUNCTION_KINDS and children and children[-1].kind == K.UNEXPOSED_STMT:
+        if cursor.kind in FUNCTION_KINDS and children and _kind(children[-1]) == K.UNEXPOSED_STMT:
             self._coroutine(cursor, key)
 
     def _references(self, cursor: Cursor, owner: str) -> None:
         pending = [cursor]
         while pending:
             node = pending.pop()
-            self._reference(node, node.kind, owner)
+            self._reference(node, _kind(node), owner)
             pending.extend(node.get_children())
 
-    def _reference(self, node: Cursor, kind: CursorKind, owner: str) -> None:
+    def _reference(self, node: Cursor, kind: CursorKind | None, owner: str) -> None:
         if kind == K.CXX_FOR_RANGE_STMT:
             self._range(node, owner)
         name = self._dependent_name(node, kind)
@@ -606,7 +616,7 @@ class Walker:
             if _followed(referenced):
                 self.scan.graph.link(owner, self.targets(referenced))
 
-    def _dependent_name(self, node: Cursor, kind: CursorKind) -> str | None:
+    def _dependent_name(self, node: Cursor, kind: CursorKind | None) -> str | None:
         if kind == K.OVERLOADED_DECL_REF:
             return node.spelling or None
         if kind in UNRESOLVED_KINDS:
@@ -617,12 +627,12 @@ class Walker:
             return self._dependent_operator(node, kind)
         return None
 
-    def _dependent_operator(self, node: Cursor, kind: CursorKind) -> str | None:
+    def _dependent_operator(self, node: Cursor, kind: CursorKind | None) -> str | None:
         if kind == K.ARRAY_SUBSCRIPT_EXPR:
             return "operator[]"
         if kind == K.CALL_EXPR:
             callee = node.referenced
-            return "operator()" if callee is not None and callee.kind in OBJECT_KINDS else None
+            return "operator()" if callee is not None and _kind(callee) in OBJECT_KINDS else None
         return self.library.operator(node)
 
     def _fall_back(self, node: Cursor, owner: str, names: Iterable[str]) -> None:
@@ -643,7 +653,7 @@ class Walker:
 
     def _class_of(self, of: Type) -> Cursor | None:
         declaration = of.get_canonical().get_declaration()
-        if declaration is None or declaration.kind not in CLASS_KINDS:
+        if declaration is None or _kind(declaration) not in CLASS_KINDS:
             return None
         return self._origin(declaration)
 
@@ -682,7 +692,7 @@ class Walker:
 
     def _initializes(self, variable: Cursor) -> bool:
         return any(
-            node.kind == K.CALL_EXPR and not self._constexpr(node.referenced)
+            _kind(node) == K.CALL_EXPR and not self._constexpr(node.referenced)
             for node in variable.walk_preorder()
         )
 
@@ -700,16 +710,16 @@ class Walker:
 
 
 def _followed(referenced: Cursor | None) -> bool:
-    if referenced is None or referenced.kind not in ENTITY_KINDS:
+    if referenced is None or _kind(referenced) not in ENTITY_KINDS:
         return False
-    return referenced.kind != K.VAR_DECL or referenced.semantic_parent.kind not in FUNCTION_KINDS
+    return referenced.kind != K.VAR_DECL or _kind(referenced.semantic_parent) not in FUNCTION_KINDS
 
 
 def _members(holder: Cursor, names: Sequence[str]) -> list[Cursor]:
     return [
         child
         for child in holder.get_children()
-        if child.kind in ENTITY_KINDS and child.spelling in names
+        if _kind(child) in ENTITY_KINDS and child.spelling in names
     ]
 
 

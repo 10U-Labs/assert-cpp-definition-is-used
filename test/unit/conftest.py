@@ -115,6 +115,18 @@ def libclang_answers_fixture(monkeypatch: pytest.MonkeyPatch) -> LibclangAnswers
     return answers
 
 
+@pytest.fixture(name="libclang_answers_to_newer_bindings")
+def libclang_answers_to_newer_bindings_fixture(
+    monkeypatch: pytest.MonkeyPatch, libclang_answers: LibclangAnswers
+) -> LibclangAnswers:
+    def answers(template: object, binary: int, unary: int) -> None:
+        libclang_answers(template, binary, unary)
+        cursors = SimpleNamespace(from_result=lambda result, _argument: result)
+        monkeypatch.setattr(scanner, "Cursor", cursors)
+
+    return answers
+
+
 @pytest.fixture(name="parses")
 def parses_fixture(monkeypatch: pytest.MonkeyPatch) -> Parses:
     def parses(parsed: Mapping[str, FakeTranslationUnit | Exception]) -> None:

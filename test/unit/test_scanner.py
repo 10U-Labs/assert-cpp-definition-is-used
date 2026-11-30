@@ -358,6 +358,12 @@ class TestLibrary:
         libclang_answers(TEMPLATE, 0, 0)
         assert Library(BUNDLED).specialized(_cursor(PLUS)) is TEMPLATE
 
+    def test_names_the_template_through_bindings_that_pass_a_cursor(
+        self, libclang_answers_to_newer_bindings: LibclangAnswers
+    ) -> None:
+        libclang_answers_to_newer_bindings(TEMPLATE, 0, 0)
+        assert Library(BUNDLED).specialized(_cursor(PLUS)) is TEMPLATE
+
     def test_spells_a_unary_operator(self, libclang_answers: LibclangAnswers) -> None:
         libclang_answers(None, 6, 3)
         assert Library(BUNDLED).operator(_cursor(INCREMENT)) == "operator++"
