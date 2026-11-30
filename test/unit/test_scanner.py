@@ -1,97 +1,86 @@
 from __future__ import annotations
 
-import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
-from test_trees import (
-    BROKEN,
-    COMMANDS,
-    COROUTINE,
-    MALFORMED,
-    MISSING_UNIT,
-    NOT_A_LIST,
-    ROOTS,
-    UNREADABLE,
-    WIDE,
+from clang.cindex import CursorKind, TranslationUnitLoadError
+from test_doubles import (
+    BUNDLED,
+    NOT_A_LIBRARY,
+    TOO_OLD,
+    FakeCursor,
+    FakeLocation,
+    entity,
+    translation_unit,
 )
 
 from assert_cpp_definition_is_used.scanner import (
     Definition,
     Graph,
+    Library,
+    Request,
     Roots,
     Scan,
     ScanError,
     Site,
+    Unit,
     display,
     excluded,
     libclang_arguments,
     load,
     read_units,
+    scan,
+    scan_units,
     unresolved_name,
     within,
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
-    from test_fixture_types import ScanOf, WriteTree
-
-WIDE_DEAD = {
-    "Base",
-    "Base::inherited",
-    "Boxed",
-    "Counter::part",
-    "Counter::whole",
-    "Derived",
-    "Derived::poke",
-    "call_helper",
-    "corner",
-    "helper_dep",
-    "kAnonTwo",
-    "loop_dependent",
-}
-
-WIDE_FALLBACKS = {
-    "begin",
-    "convert",
-    "coroutine_traits",
-    "end",
-    "helper_dep",
-    "inherited",
-    "operator!=",
-    "operator()",
-    "operator*",
-    "operator+",
-    "operator++",
-    "operator+=",
-    "operator-",
-    "operator<",
-    "operator==",
-    "operator[]",
-    "promise_type",
-    "size",
-    "stat",
-    "value",
-}
+    from clang.cindex import Cursor
+    from test_doubles import FakeConfig, FakePool
+    from test_fixture_types import DatabaseHolds, LibclangAnswers, Parses, ReadingRaises
 
 SOURCE = "/work/src/a.cpp"
+SOURCES = ["/work/src"]
+A_FIRST = {
+    "directory": "/work",
+    "file": "src/a.cpp",
+    "arguments": ["c++", "-std=c++20", "-c", "src/a.cpp"],
+}
+A_AGAIN = {"directory": "/work", "file": "src/a.cpp", "arguments": ["c++", "-O2", "src/a.cpp"]}
+B_COMMAND = {
+    "directory": "/work",
+    "file": "src/b.cpp",
+    "command": "c++ -std=c++20 -Iinclude -c src/b.cpp -o b.o",
+}
+LISTED = [B_COMMAND, A_FIRST, A_AGAIN]
+TEMPLATE = entity(CursorKind.CLASS_TEMPLATE, "Box")
+INCREMENT = FakeCursor(CursorKind.UNARY_OPERATOR)
+PLUS = FakeCursor(CursorKind.BINARY_OPERATOR)
+REQUEST = Request(
+    libclang=BUNDLED,
+    trees=("/work/src",),
+    root_names=("main",),
+    root_headers=(),
+    exclude=("*.pb.cc",),
+)
+UNITS =[Unit(f"/work/src/{name}.cpp", ()) for name in ("a", "b", "c")]
 
 
 def _definition(path: str, line: int, name: str = "widget") -> Definition:
     return Definition(path=path, line=line, column=1, kind="function", name=name)
 
 
-def _dead_names(result: Scan) -> set[str]:
-    return {definition.name for definition in result.dead()}
-
-
-def _kind_of(result: Scan, name: str) -> str:
-    return next(d.kind for d in result.definitions.values() if d.name == name)
-
-
 def _arguments(*arguments: str) -> tuple[str, ...]:
     return libclang_arguments(["c++", *arguments], "/work", SOURCE)
+
+
+def _cursor(fake: FakeCursor) -> Cursor:
+    return cast("Cursor", fake)
+
+
+def _paths(units: list[Unit]) -> list[str]:
+    return [unit.path for unit in units]
 
 
 @pytest.mark.unit
@@ -204,27 +193,17 @@ class TestPaths:
     def test_no_tree_holds_nothing(self) -> None:
         assert not within("/work/src/a.cpp", [])
 
-    def test_display_shortens_a_path_under_the_working_directory(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
-        assert display(os.path.join(os.path.realpath(tmp_path), "src", "a.cpp")) == "src/a.cpp"
+    def test_display_shortens_a_path_under_the_working_directory(self) -> None:
+        assert display("/work/src/a.cpp") == "src/a.cpp"
 
-    def test_display_keeps_a_path_outside_it_absolute(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
+    def test_display_keeps_a_path_outside_it_absolute(self) -> None:
         assert display("/elsewhere/a.cpp") == "/elsewhere/a.cpp"
 
     def test_excluded_matches_a_basename(self) -> None:
         assert excluded("/work/src/gen.pb.cc", ["*.pb.cc"])
 
-    def test_excluded_matches_the_shown_path(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
-        generated = os.path.join(os.path.realpath(tmp_path), "src", "gen", "a.cpp")
-        assert excluded(generated, ["src/gen/*"])
+    def test_excluded_matches_the_shown_path(self) -> None:
+        assert excluded("/work/src/gen/a.cpp", ["src/gen/*"])
 
     def test_excluded_needs_a_matching_pattern(self) -> None:
         assert not excluded("/work/src/a.cpp", ["*.h"])
@@ -254,50 +233,60 @@ class TestLibclangArguments:
 
 
 @pytest.mark.unit
-class TestReadUnits:
-    def test_reads_every_listed_file_once(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        units = read_units("build", [os.path.realpath(root / "src")], [])
-        assert [os.path.basename(unit.path) for unit in units] == ["a.cpp", "b.cpp"]
+class TestReadUnitsFromEntries:
+    def test_lists_each_file_once_in_order(self, database_holds: DatabaseHolds) -> None:
+        database_holds(LISTED)
+        assert _paths(read_units("build", SOURCES, [])) == ["/work/src/a.cpp", "/work/src/b.cpp"]
 
-    def test_keeps_the_first_entry_for_a_file(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        units = read_units("build", [os.path.realpath(root / "src")], [])
-        assert units[0].arguments == ("-std=c++20", "-working-directory=.", "-w")
+    def test_the_first_entry_for_a_file_wins(self, database_holds: DatabaseHolds) -> None:
+        database_holds(LISTED)
+        first = read_units("build", SOURCES, [])[0]
+        assert first.arguments == ("-std=c++20", "-working-directory=/work", "-w")
 
-    def test_splits_a_command_string(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        units = read_units("build", [os.path.realpath(root / "src")], [])
-        assert units[1].arguments[:2] == ("-std=c++20", "-Iinclude")
+    def test_a_command_string_is_split(self, database_holds: DatabaseHolds) -> None:
+        database_holds(LISTED)
+        split = read_units("build", SOURCES, [])[1]
+        assert split.arguments == ("-std=c++20", "-Iinclude", "-working-directory=/work", "-w")
 
-    def test_leaves_out_an_excluded_file(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        units = read_units("build", [os.path.realpath(root / "src")], ["b.cpp"])
-        assert len(units) == 1
+    def test_an_excluded_file_is_left_out(self, database_holds: DatabaseHolds) -> None:
+        database_holds(LISTED)
+        assert _paths(read_units("build", SOURCES, ["b.cpp"])) == ["/work/src/a.cpp"]
 
-    def test_leaves_out_a_file_outside_the_sources(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        assert not read_units("build", [os.path.realpath(root / "test")], [])
+    def test_a_file_outside_the_sources_is_left_out(self, database_holds: DatabaseHolds) -> None:
+        database_holds(LISTED)
+        assert not read_units("build", ["/work/test"], [])
 
-    def test_a_missing_database_is_an_error(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        with pytest.raises(ScanError, match="Cannot read"):
-            read_units("nowhere", [os.path.realpath(root / "src")], [])
+    def test_an_entry_with_no_file_is_malformed(self, database_holds: DatabaseHolds) -> None:
+        database_holds([{"directory": "/work", "arguments": ["c++"]}])
+        with pytest.raises(ScanError, match="holds a malformed entry"):
+            read_units("build", SOURCES, [])
 
-    def test_an_unparsable_database_is_an_error(self, write_tree: WriteTree) -> None:
-        root = write_tree(UNREADABLE)
-        with pytest.raises(ScanError, match="Cannot read"):
-            read_units("build", [os.path.realpath(root / "src")], [])
+    def test_an_entry_with_no_command_is_malformed(self, database_holds: DatabaseHolds) -> None:
+        database_holds([{"directory": "/work", "file": "src/a.cpp"}])
+        with pytest.raises(ScanError, match="holds a malformed entry"):
+            read_units("build", SOURCES, [])
 
-    def test_an_entry_without_a_file_is_an_error(self, write_tree: WriteTree) -> None:
-        root = write_tree(MALFORMED)
-        with pytest.raises(ScanError, match="malformed entry"):
-            read_units("build", [os.path.realpath(root / "src")], [])
+    def test_a_database_that_is_no_list_is_malformed(self, database_holds: DatabaseHolds) -> None:
+        database_holds({"directory": "/work"})
+        with pytest.raises(ScanError, match="holds a malformed entry"):
+            read_units("build", SOURCES, [])
 
-    def test_a_database_that_is_not_a_list_is_an_error(self, write_tree: WriteTree) -> None:
-        root = write_tree(NOT_A_LIST)
-        with pytest.raises(ScanError, match="malformed entry"):
-            read_units("build", [os.path.realpath(root)], [])
+
+@pytest.mark.unit
+class TestReadUnitsFailing:
+    def test_a_database_that_cannot_be_opened_is_named(
+        self, reading_raises: ReadingRaises
+    ) -> None:
+        reading_raises(FileNotFoundError("No such file or directory"))
+        with pytest.raises(ScanError, match="Cannot read build/compile_commands.json"):
+            read_units("build", SOURCES, [])
+
+    def test_a_database_that_is_no_json_cannot_be_read(
+        self, reading_raises: ReadingRaises
+    ) -> None:
+        reading_raises(ValueError("Expecting value: line 1 column 1"))
+        with pytest.raises(ScanError, match="Expecting value"):
+            read_units("build", SOURCES, [])
 
 
 @pytest.mark.unit
@@ -332,79 +321,106 @@ class TestUnresolvedName:
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("bundled_libclang")
 class TestLoad:
     def test_finds_the_bundled_library(self) -> None:
-        assert "libclang" in os.path.basename(load(None))
+        assert load(None) == BUNDLED
 
     def test_keeps_a_named_library(self) -> None:
-        bundled = load(None)
-        assert load(bundled) == bundled
+        assert load("/opt/libclang.so") == "/opt/libclang.so"
 
-    def test_a_file_that_is_no_library_is_an_error(self, tmp_path: Path) -> None:
-        fake = tmp_path / "libclang.so"
-        fake.write_text("not a library\n", encoding="utf-8")
-        with pytest.raises(ScanError, match="as libclang"):
-            load(str(fake))
+    def test_points_the_bindings_at_the_library(
+        self, bundled_libclang: type[FakeConfig]
+    ) -> None:
+        load("/opt/libclang.so")
+        assert bundled_libclang.library_file == "/opt/libclang.so"
 
+    def test_skips_the_version_check_of_the_bindings(
+        self, bundled_libclang: type[FakeConfig]
+    ) -> None:
+        load(None)
+        assert bundled_libclang.compatibility_check is False
 
-@pytest.mark.unit
-class TestScanOfWideSample:
-    def test_reports_exactly_the_dead_definitions(self, scan_of: ScanOf) -> None:
-        assert _dead_names(scan_of(WIDE, 1, ())) == WIDE_DEAD
+    def test_a_file_that_is_no_library_is_an_error(self) -> None:
+        with pytest.raises(ScanError, match=f"Cannot use {NOT_A_LIBRARY} as libclang"):
+            load(NOT_A_LIBRARY)
 
-    def test_falls_back_on_each_dependent_name(self, scan_of: ScanOf) -> None:
-        assert {site.name for site in scan_of(WIDE, 1, ()).sites} == WIDE_FALLBACKS
-
-    def test_names_no_fallback_outside_the_trees(self, scan_of: ScanOf) -> None:
-        assert "measure" not in {site.name for site in scan_of(WIDE, 1, ()).sites}
-
-    def test_roots_the_variables_initialized_by_a_call(self, scan_of: ScanOf) -> None:
-        assert scan_of(WIDE, 1, ()).roots.initialized == {"c:@computed", "c:@via"}
-
-    def test_roots_main(self, scan_of: ScanOf) -> None:
-        assert scan_of(WIDE, 1, ()).roots.named == {"main": {"c:@F@main#"}}
-
-    def test_parses_without_errors(self, scan_of: ScanOf) -> None:
-        assert not scan_of(WIDE, 1, ()).errors
-
-    def test_keys_a_file_local_function_by_its_file(self, scan_of: ScanOf) -> None:
-        keys = scan_of(WIDE, 1, ()).definitions
-        assert any(key.endswith("counter.cpp") and "file_local" in key for key in keys)
-
-    def test_names_an_anonymous_namespace(self, scan_of: ScanOf) -> None:
-        names = {d.name for d in scan_of(WIDE, 1, ()).definitions.values()}
-        assert "(anonymous namespace)::hidden" in names
-
-    def test_labels_a_constructor_template(self, scan_of: ScanOf) -> None:
-        assert _kind_of(scan_of(WIDE, 1, ()), "Maker::Maker") == "member function template"
-
-    def test_labels_a_conversion_function(self, scan_of: ScanOf) -> None:
-        assert _kind_of(scan_of(WIDE, 1, ()), "Flag::operator bool") == "conversion function"
-
-    def test_labels_a_destructor(self, scan_of: ScanOf) -> None:
-        assert _kind_of(scan_of(WIDE, 1, ()), "Counter::~Counter") == "destructor"
-
-    def test_labels_an_explicit_specialization_by_its_own_kind(self, scan_of: ScanOf) -> None:
-        kinds = {d.kind for d in scan_of(WIDE, 1, ()).definitions.values() if d.name == "Holder"}
-        assert kinds == {"class template", "class template partial specialization", "struct"}
-
-    def test_a_pool_reports_what_one_process_does(self, scan_of: ScanOf) -> None:
-        assert _dead_names(scan_of(WIDE, 2, ())) == WIDE_DEAD
+    def test_a_library_missing_a_function_is_an_error(self) -> None:
+        with pytest.raises(ScanError, match="clang_getCursorUnaryOperatorKind"):
+            load(TOO_OLD)
 
 
 @pytest.mark.unit
-class TestScanOfOtherSamples:
-    def test_a_coroutine_template_reaches_its_promise(self, scan_of: ScanOf) -> None:
-        assert not scan_of(COROUTINE, 1, ()).dead()
+class TestLibrary:
+    def test_names_the_template_a_cursor_comes_from(
+        self, libclang_answers: LibclangAnswers
+    ) -> None:
+        libclang_answers(TEMPLATE, 0, 0)
+        assert Library(BUNDLED).specialized(_cursor(PLUS)) is TEMPLATE
 
-    def test_a_header_roots_what_it_declares(self, scan_of: ScanOf) -> None:
-        assert _dead_names(scan_of(ROOTS, 1, ("include/api.h",))) == {"app::idle", "run"}
+    def test_spells_a_unary_operator(self, libclang_answers: LibclangAnswers) -> None:
+        libclang_answers(None, 6, 3)
+        assert Library(BUNDLED).operator(_cursor(INCREMENT)) == "operator++"
 
-    def test_a_named_root_matches_its_qualified_name(self, scan_of: ScanOf) -> None:
-        assert set(scan_of(ROOTS, 1, ()).roots.named) == {"app::run"}
+    def test_spells_a_binary_operator(self, libclang_answers: LibclangAnswers) -> None:
+        libclang_answers(None, 6, 3)
+        assert Library(BUNDLED).operator(_cursor(PLUS)) == "operator+"
 
-    def test_a_parse_error_is_collected(self, scan_of: ScanOf) -> None:
-        assert "use of undeclared identifier" in scan_of(BROKEN, 1, ()).errors[0]
+    def test_an_operator_kind_it_does_not_know_has_no_name(
+        self, libclang_answers: LibclangAnswers
+    ) -> None:
+        libclang_answers(None, 0, 0)
+        assert Library(BUNDLED).operator(_cursor(PLUS)) is None
 
-    def test_a_missing_source_file_is_collected(self, scan_of: ScanOf) -> None:
-        assert "cannot parse" in scan_of(MISSING_UNIT, 1, ()).errors[0]
+
+@pytest.mark.unit
+class TestScanUnits:
+    def test_walks_every_unit(self, parses: Parses) -> None:
+        parses(
+            {
+                UNITS[0].path: translation_unit(entity(CursorKind.FUNCTION_DECL, "ping")),
+                UNITS[1].path: translation_unit(entity(CursorKind.FUNCTION_DECL, "pong")),
+            }
+        )
+        assert set(scan_units(UNITS[:2], REQUEST).graph.names) == {"ping", "pong"}
+
+    def test_collects_what_each_unit_fails_on(self, parses: Parses) -> None:
+        broken = TranslationUnitLoadError("Error parsing translation unit.")
+        parses({UNITS[0].path: translation_unit(), UNITS[1].path: broken})
+        assert scan_units(UNITS[:2], REQUEST).errors == [
+            "src/b.cpp: cannot parse: Error parsing translation unit."
+        ]
+
+    def test_reports_a_definition_where_libclang_puts_it(self, parses: Parses) -> None:
+        where = FakeLocation("/work/src/a.cpp", 4, 6)
+        ping = entity(CursorKind.FUNCTION_DECL, "ping", at=where, definition=True)
+        parses({UNITS[0].path: translation_unit(ping)})
+        assert scan_units(UNITS[:1], REQUEST).definitions["c:@ping"] == Definition(
+            path="/work/src/a.cpp", line=4, column=6, kind="function", name="ping"
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pools")
+class TestScanPool:
+    def test_one_job_scans_in_this_process(self, pools: list[FakePool]) -> None:
+        scan(UNITS, REQUEST, 1)
+        assert not pools
+
+    def test_one_job_scans_every_unit(self) -> None:
+        assert scan(UNITS, REQUEST, 1).errors == _paths(UNITS)
+
+    def test_two_jobs_deal_the_units_out(self) -> None:
+        assert scan(UNITS, REQUEST, 2).errors == _paths([UNITS[0], UNITS[2], UNITS[1]])
+
+    def test_two_jobs_start_two_workers(self, pools: list[FakePool]) -> None:
+        scan(UNITS, REQUEST, 2)
+        assert pools[0].max_workers == 2
+
+    def test_the_workers_are_spawned(self, pools: list[FakePool]) -> None:
+        scan(UNITS, REQUEST, 2)
+        assert pools[0].mp_context.get_start_method() == "spawn"
+
+    def test_more_jobs_than_units_scan_in_this_process(self, pools: list[FakePool]) -> None:
+        scan(UNITS[:1], REQUEST, 4)
+        assert not pools

@@ -164,6 +164,9 @@ class TestErrors:
         args = ["--roots-declared-in", "include/empty.h", *RUN]
         assert exit_code_of(ROOTS, args) == EXIT_ERROR
 
+    def test_a_parse_error_exits_two(self, exit_code_of: ExitCodeOf) -> None:
+        assert exit_code_of(BROKEN, RUN) == EXIT_ERROR
+
     def test_a_parse_error_is_named(self, stderr_of: StderrOf) -> None:
         assert stderr_of(BROKEN, RUN) == (
             "Error: src/main.cpp:1:21: use of undeclared identifier 'missing'\n"
@@ -171,6 +174,9 @@ class TestErrors:
 
     def test_a_missing_source_file_exits_two(self, exit_code_of: ExitCodeOf) -> None:
         assert exit_code_of(MISSING_UNIT, RUN) == EXIT_ERROR
+
+    def test_a_missing_build_directory_exits_two(self, exit_code_of: ExitCodeOf) -> None:
+        assert exit_code_of(CLEAN, ["--build-dir", "absent", "src"]) == EXIT_ERROR
 
     def test_a_missing_build_directory_is_named(self, stderr_of: StderrOf) -> None:
         assert "Cannot read absent/compile_commands.json" in stderr_of(

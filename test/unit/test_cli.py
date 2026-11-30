@@ -7,7 +7,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
-from test_trees import BROKEN, CLEAN, COMMANDS, MUTUAL, RUN
+from test_doubles import BUNDLED
+from test_trees import RUN
 
 from assert_cpp_definition_is_used.cli import (
     DEFAULT_ROOT,
@@ -39,11 +40,12 @@ from assert_cpp_definition_is_used.scanner import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
-    from test_fixture_types import RunCli, WriteTree
+    from test_fixture_types import DatabaseLists, RunCli, ScanFinds
 
 DEAD = Definition(path="/elsewhere/a.cpp", line=3, column=6, kind="function", name="ping")
+LATER = replace(DEAD, line=9, name="pong")
+FOUND = [Unit(path="/work/src/a.cpp", arguments=())]
+MISSING = ["--build-dir", "build", "absent"]
 
 
 def _args(*argv: str) -> argparse.Namespace:
@@ -66,6 +68,21 @@ def _plan(request: Request = REQUEST) -> Plan:
 
 def _printed(capsys: pytest.CaptureFixture[str]) -> str:
     return capsys.readouterr().out
+
+
+def _dead(*definitions: Definition) -> Scan:
+    return Scan(definitions={f"c:@{d.name}": d for d in definitions})
+
+
+def _prepared(database_lists: DatabaseLists, *argv: str) -> Plan:
+    database_lists(FOUND)
+    return prepare(_args(*argv))
+
+
+def _read(database_lists: DatabaseLists, *argv: str) -> tuple[str, list[str], list[str]]:
+    reads = database_lists(FOUND)
+    prepare(_args(*argv))
+    return reads[0]
 
 
 @pytest.mark.unit
@@ -108,35 +125,73 @@ class TestParser:
 
 
 @pytest.mark.unit
+class TestExisting:
+    def test_refuses_a_missing_path(self) -> None:
+        with pytest.raises(ScanError, match="Path not found: absent"):
+            existing(["src", "absent"])
+
+    def test_resolves_each_path(self) -> None:
+        assert existing(["src", "include"]) == ["/work/src", "/work/include"]
+
+
+@pytest.mark.unit
 class TestPrepare:
-    def test_existing_refuses_a_missing_path(self, tmp_path: Path) -> None:
-        with pytest.raises(ScanError, match="Path not found"):
-            existing([str(tmp_path / "absent")])
+    def test_reads_the_database_in_the_build_directory(
+        self, database_lists: DatabaseLists
+    ) -> None:
+        assert _read(database_lists, "src") == ("build", ["/work/src"], [])
 
-    def test_existing_resolves_a_path(self, tmp_path: Path) -> None:
-        assert existing([str(tmp_path)]) == [os.path.realpath(tmp_path)]
+    def test_reads_only_the_sources(self, database_lists: DatabaseLists) -> None:
+        assert _read(database_lists, "--sources", "src/core", "src")[1] == ["/work/src/core"]
 
-    def test_lists_the_units(self, write_tree: WriteTree) -> None:
-        write_tree(COMMANDS)
-        assert len(prepare(_args("src")).units) == 2
+    def test_hands_the_exclusions_to_the_reader(self, database_lists: DatabaseLists) -> None:
+        read = _read(database_lists, "--exclude", "b.cpp, *.pb.cc", "src")
+        assert read[2] == ["b.cpp", "*.pb.cc"]
 
-    def test_carries_the_roots(self, write_tree: WriteTree) -> None:
-        write_tree(COMMANDS)
-        assert prepare(_args("--root", "::a::b", "src")).request.root_names == ("a::b",)
+    def test_lists_the_units_the_database_holds(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").units == FOUND
 
-    def test_resolves_the_root_headers(self, write_tree: WriteTree) -> None:
-        root = write_tree(COMMANDS)
-        plan = prepare(_args("--roots-declared-in", "src/a.cpp", "src"))
-        assert plan.request.root_headers == (os.path.realpath(root / "src" / "a.cpp"),)
+    def test_names_the_database(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").database == "build/compile_commands.json"
 
-    def test_carries_the_exclusions(self, write_tree: WriteTree) -> None:
-        write_tree(COMMANDS)
-        assert prepare(_args("--exclude", "b.cpp", "src")).request.exclude == ("b.cpp",)
+    def test_checks_each_tree(self, database_lists: DatabaseLists) -> None:
+        trees = _prepared(database_lists, "src", "include").request.trees
+        assert trees == ("/work/src", "/work/include")
 
-    def test_refuses_sources_with_no_unit(self, write_tree: WriteTree) -> None:
-        write_tree(COMMANDS)
-        with pytest.raises(ScanError, match="lists no translation unit"):
-            prepare(_args("--sources", "build", "src"))
+    def test_uses_the_bundled_libclang(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").request.libclang == BUNDLED
+
+    def test_uses_a_named_libclang(self, database_lists: DatabaseLists) -> None:
+        plan = _prepared(database_lists, "--libclang", "/opt/libclang.so", "src")
+        assert plan.request.libclang == "/opt/libclang.so"
+
+    def test_roots_main_by_default(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").request.root_names == ("main",)
+
+    def test_carries_the_named_roots(self, database_lists: DatabaseLists) -> None:
+        plan = _prepared(database_lists, "--root", "::app::run", "src")
+        assert plan.request.root_names == ("app::run",)
+
+    def test_resolves_each_root_header(self, database_lists: DatabaseLists) -> None:
+        plan = _prepared(database_lists, "--roots-declared-in", "include/api.h", "src")
+        assert plan.request.root_headers == ("/work/include/api.h",)
+
+    def test_carries_each_exclusion(self, database_lists: DatabaseLists) -> None:
+        plan = _prepared(database_lists, "--exclude", "*.pb.cc", "src")
+        assert plan.request.exclude == ("*.pb.cc",)
+
+    def test_refuses_sources_with_no_unit(self, database_lists: DatabaseLists) -> None:
+        database_lists([])
+        with pytest.raises(ScanError, match="lists no translation unit under src, include"):
+            prepare(_args("src", "include"))
+
+    def test_refuses_a_missing_tree(self) -> None:
+        with pytest.raises(ScanError, match="Path not found: absent"):
+            prepare(_args("absent"))
+
+    def test_refuses_missing_sources(self) -> None:
+        with pytest.raises(ScanError, match="Path not found: absent"):
+            prepare(_args("--sources", "absent", "src"))
 
 
 @pytest.mark.unit
@@ -157,7 +212,7 @@ class TestUnnamedRoots:
         assert unnamed_roots(args, Scan()) == ["--roots-declared-in empty.h declares no function"]
 
     def test_accepts_a_header_that_declared_a_function(self) -> None:
-        result = Scan(roots=Roots(declared={os.path.realpath("api.h"): {"k"}}))
+        result = Scan(roots=Roots(declared={"/work/api.h": {"k"}}))
         assert not unnamed_roots(_args("--roots-declared-in", "api.h", "src"), result)
 
 
@@ -219,42 +274,49 @@ class TestOutput:
 
 @pytest.mark.unit
 class TestMain:
-    def test_a_clean_program_exits_zero(self, write_tree: WriteTree, run_cli: RunCli) -> None:
-        write_tree(CLEAN)
+    def test_nothing_dead_exits_zero(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan())
         assert run_cli(RUN)[0] == EXIT_SUCCESS
 
-    def test_a_dead_definition_exits_one(self, write_tree: WriteTree, run_cli: RunCli) -> None:
-        write_tree(MUTUAL)
+    def test_a_dead_definition_exits_one(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), _dead(DEAD))
         assert run_cli(RUN)[0] == EXIT_FINDINGS
 
-    def test_warn_only_exits_zero(self, write_tree: WriteTree, run_cli: RunCli) -> None:
-        write_tree(MUTUAL)
+    def test_warn_only_exits_zero(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), _dead(DEAD))
         assert run_cli(["--warn-only", *RUN])[0] == EXIT_SUCCESS
 
-    def test_fail_fast_keeps_the_first_finding(
-        self, write_tree: WriteTree, run_cli: RunCli
-    ) -> None:
-        write_tree(MUTUAL)
-        assert run_cli(["--fail-fast", *RUN])[1].count("\n") == 1
+    def test_every_finding_is_reported(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), _dead(LATER, DEAD))
+        assert run_cli(RUN)[1] == f"{describe(DEAD)}\n{describe(LATER)}\n"
 
-    def test_verbose_announces_before_scanning(
-        self, write_tree: WriteTree, run_cli: RunCli
-    ) -> None:
-        write_tree(CLEAN)
-        assert "Parsing: src/main.cpp" in run_cli(["--verbose", *RUN])[1]
+    def test_fail_fast_reports_the_first(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), _dead(LATER, DEAD))
+        assert run_cli(["--fail-fast", *RUN])[1] == f"{describe(DEAD)}\n"
 
-    def test_a_missing_build_directory_exits_two(
-        self, write_tree: WriteTree, run_cli: RunCli
-    ) -> None:
-        write_tree(CLEAN)
-        assert run_cli(["--build-dir", "absent", "src"])[0] == EXIT_ERROR
+    def test_verbose_announces_the_units(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan())
+        assert "Parsing: /elsewhere/src/a.cpp" in run_cli(["--verbose", *RUN])[1]
 
-    def test_a_parse_error_exits_two(self, write_tree: WriteTree, run_cli: RunCli) -> None:
-        write_tree(BROKEN)
+    def test_scans_with_the_jobs_asked_for(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        jobs = scan_finds(_plan(), Scan())
+        run_cli(["--jobs", "3", *RUN])
+        assert jobs == [3]
+
+    def test_a_scan_error_exits_two(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan(errors=["boom"]))
         assert run_cli(RUN)[0] == EXIT_ERROR
 
-    def test_a_root_naming_nothing_exits_two(
-        self, write_tree: WriteTree, run_cli: RunCli
-    ) -> None:
-        write_tree(CLEAN)
+    def test_a_scan_error_is_printed(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan(errors=["boom"]))
+        assert run_cli(RUN)[2] == "Error: boom\n"
+
+    def test_a_root_naming_nothing_exits_two(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan())
         assert run_cli(["--root", "nowhere", *RUN])[0] == EXIT_ERROR
+
+    def test_a_missing_tree_exits_two(self, run_cli: RunCli) -> None:
+        assert run_cli(MISSING)[0] == EXIT_ERROR
+
+    def test_a_missing_tree_is_printed(self, run_cli: RunCli) -> None:
+        assert run_cli(MISSING)[2] == "Error: Path not found: absent\n"

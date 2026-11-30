@@ -1,6 +1,6 @@
 ---
 name: a-sample-is-a-file-not-a-literal
-description: C++ and compile-database inputs are files under each tier's samples/ directory, mapped into trees by lib/test_trees, never string literals in a test
+description: C++ and compile-database inputs are files under the integration and e2e tiers' samples/ directories, mapped into trees by lib/test_trees, never string literals in a test; the unit tier has no samples
 metadata:
   type: feedback
 ---
@@ -13,6 +13,11 @@ folder per tree (`wide/main.cpp`, `roots/api.h`,
 written to onto its sample's name, and the `write_tree` fixture reads the
 samples from the tier of the test that asks for them. A tier holds only the
 samples its own tests use, so a tree used by several tiers is copied into each.
+
+Only the integration and e2e tiers have samples. A unit test reads no file, so
+it builds what it needs as Python values: fake cursors from `lib/test_doubles`
+and compile database entries as lists of dicts. See
+[[tiers-follow-the-standard-pyramid]].
 
 A sample ends as the file it stands for ends: `.cpp`, `.h`, or `.json`.
 Nothing goes under a `build/` folder in `samples/`, because `.gitignore` drops

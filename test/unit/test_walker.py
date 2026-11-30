@@ -1,0 +1,540 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, cast
+
+import pytest
+from clang.cindex import CursorKind, Diagnostic, TranslationUnitLoadError, TypeKind
+from test_doubles import (
+    SOURCE,
+    FakeCursor,
+    FakeDiagnostic,
+    FakeIndex,
+    FakeLibrary,
+    FakeLocation,
+    FakeType,
+    FakeTypes,
+    entity,
+    reference,
+    translation_unit,
+)
+
+from assert_cpp_definition_is_used.scanner import (
+    Definition,
+    Request,
+    Site,
+    Unit,
+    Walker,
+    qualified_name,
+)
+
+if TYPE_CHECKING:
+    from clang.cindex import Cursor, Index
+    from test_doubles import FakeTranslationUnit
+
+    from assert_cpp_definition_is_used.scanner import Library, Scan
+
+K = CursorKind
+
+HEADER = "/work/src/api.h"
+OUTSIDE = "/work/include/outside.h"
+REQUEST = Request(
+    libclang="libclang.so",
+    trees=("/work/src",),
+    root_names=("main", "app::run"),
+    root_headers=(HEADER,),
+    exclude=("*.pb.cc",),
+)
+UNIT = Unit(path=SOURCE, arguments=())
+DEPENDENT = FakeTypes(type=FakeType(TypeKind.DEPENDENT))
+RANGE_FALLBACKS = {"begin", "end", "operator!=", "operator*", "operator++", "operator=="}
+AWAITED = {"c:@await_ready", "c:@await_resume", "c:@await_suspend"}
+
+PONG = entity(K.FUNCTION_DECL, "pong")
+AREA = entity(K.CXX_METHOD, "area")
+SHAPE = entity(K.CLASS_DECL, "Shape", AREA)
+TWICE = entity(K.FUNCTION_DECL, "twice", usr="c:@F@twice<#I>#I#")
+TWICE_TEMPLATE = entity(K.FUNCTION_TEMPLATE, "twice", usr="c:@FT@>1#Ttwice#t0.0#")
+GET = entity(K.CXX_METHOD, "get", usr="c:@S@Box>#I@F@get#")
+BOX_OF_INT = entity(K.STRUCT_DECL, "Box", GET, usr="c:@S@Box>#I")
+BOX = entity(K.CLASS_TEMPLATE, "Box", usr="c:@ST>1#T@Box")
+HOLDER = entity(K.CLASS_TEMPLATE, "Holder", at=FakeLocation(SOURCE, 3, 8))
+HOLDER_OF_INT = entity(
+    K.STRUCT_DECL, "Holder", usr="c:@S@Holder>#I", at=FakeLocation(SOURCE, 9, 8)
+)
+ITERATOR = entity(
+    K.CLASS_DECL,
+    "Iter",
+    entity(K.CXX_METHOD, "operator!="),
+    entity(K.CXX_METHOD, "operator*"),
+    entity(K.CXX_METHOD, "operator++"),
+)
+VECTOR = entity(
+    K.CLASS_DECL,
+    "Vec",
+    entity(K.CXX_METHOD, "begin", types=FakeTypes(result=FakeType(declaration=ITERATOR))),
+    entity(K.CXX_METHOD, "end"),
+)
+VECTOR_OF_INT = entity(K.CLASS_DECL, "Vec", usr="c:@S@Vec>#I")
+AWAITER = entity(
+    K.STRUCT_DECL,
+    "Awaiter",
+    entity(K.CXX_METHOD, "await_ready"),
+    entity(K.CXX_METHOD, "await_resume"),
+    entity(K.CXX_METHOD, "await_suspend"),
+)
+PROMISE = entity(
+    K.STRUCT_DECL,
+    "promise_type",
+    entity(K.CXX_METHOD, "get_return_object"),
+    entity(K.CXX_METHOD, "initial_suspend", types=FakeTypes(result=FakeType(declaration=AWAITER))),
+)
+TASK = entity(K.STRUCT_DECL, "Task", PROMISE)
+ALIASED_PROMISE = entity(K.STRUCT_DECL, "Promise", entity(K.CXX_METHOD, "return_void"))
+ALIAS_TASK = entity(
+    K.STRUCT_DECL,
+    "AliasTask",
+    entity(
+        K.TYPE_ALIAS_DECL,
+        "promise_type",
+        types=FakeTypes(underlying=FakeType(declaration=ALIASED_PROMISE)),
+    ),
+)
+
+
+def _walker(library: FakeLibrary | None = None) -> Walker:
+    return Walker(REQUEST, cast("Library", library or FakeLibrary()))
+
+
+def _parsed(outcome: FakeTranslationUnit | Exception) -> Scan:
+    walker = _walker()
+    walker.scan_unit(cast("Index", FakeIndex({SOURCE: outcome})), UNIT)
+    return walker.scan
+
+
+def _walked(*top: FakeCursor, library: FakeLibrary | None = None) -> Scan:
+    walker = _walker(library)
+    walker.scan_unit(cast("Index", FakeIndex({SOURCE: translation_unit(*top)})), UNIT)
+    return walker.scan
+
+
+def _in_ping(*body: FakeCursor, library: FakeLibrary | None = None) -> Scan:
+    return _walked(entity(K.FUNCTION_DECL, "ping", *body), library=library)
+
+
+def _cursor(fake: FakeCursor) -> Cursor:
+    return cast("Cursor", fake)
+
+
+def _looping_over(over: FakeType, library: FakeLibrary | None = None) -> Scan:
+    loop = reference(
+        K.CXX_FOR_RANGE_STMT,
+        None,
+        FakeCursor(K.DECL_STMT),
+        reference(K.UNEXPOSED_EXPR, None, types=FakeTypes(type=over)),
+        FakeCursor(K.COMPOUND_STMT),
+    )
+    return _in_ping(loop, library=library)
+
+
+def _coroutine_returning(task: FakeCursor | None) -> Scan:
+    body = (FakeCursor(K.COMPOUND_STMT), FakeCursor(K.UNEXPOSED_STMT))
+    returned = FakeTypes(result=FakeType(declaration=task))
+    return _walked(entity(K.FUNCTION_DECL, "tick", *body, types=returned))
+
+
+def _with_error(severity: int, where: FakeLocation, *top: FakeCursor) -> FakeTranslationUnit:
+    diagnostic = FakeDiagnostic(severity, "use of undeclared identifier 'missing'", where)
+    return translation_unit(*top, diagnostics=(diagnostic,))
+
+
+@pytest.mark.unit
+class TestParsing:
+    def test_a_unit_libclang_cannot_parse_is_an_error(self) -> None:
+        failure = TranslationUnitLoadError("Error parsing translation unit.")
+        assert _parsed(failure).errors == [
+            "src/main.cpp: cannot parse: Error parsing translation unit."
+        ]
+
+    def test_an_error_is_placed_where_libclang_puts_it(self) -> None:
+        unit = _with_error(Diagnostic.Error, FakeLocation("/work/include/coro.h", 3, 4))
+        assert _parsed(unit).errors == [
+            "include/coro.h:3:4: use of undeclared identifier 'missing'"
+        ]
+
+    def test_an_error_with_no_file_is_placed_at_the_unit(self) -> None:
+        unit = _with_error(Diagnostic.Fatal, FakeLocation(None, 0, 0))
+        assert _parsed(unit).errors == ["src/main.cpp:0:0: use of undeclared identifier 'missing'"]
+
+    def test_a_warning_is_no_error(self) -> None:
+        assert not _parsed(_with_error(Diagnostic.Warning, FakeLocation())).errors
+
+    def test_a_unit_with_an_error_is_not_walked(self) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping", definition=True)
+        assert not _parsed(_with_error(Diagnostic.Error, FakeLocation(), ping)).definitions
+
+    def test_a_unit_with_only_a_warning_is_walked(self) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping", definition=True)
+        unit = _with_error(Diagnostic.Warning, FakeLocation(), ping)
+        assert "c:@ping" in _parsed(unit).definitions
+
+
+@pytest.mark.unit
+class TestDefinitions:
+    def test_reports_a_function_definition(self) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping", at=FakeLocation(SOURCE, 2, 6), definition=True)
+        assert _walked(ping).definitions == {
+            "c:@ping": Definition(path=SOURCE, line=2, column=6, kind="function", name="ping")
+        }
+
+    def test_a_declaration_is_not_reported(self) -> None:
+        assert not _walked(entity(K.FUNCTION_DECL, "ping")).definitions
+
+    def test_a_definition_outside_the_trees_is_not_reported(self) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping", at=FakeLocation(OUTSIDE), definition=True)
+        assert not _walked(ping).definitions
+
+    def test_a_definition_in_an_excluded_file_is_not_reported(self) -> None:
+        where = FakeLocation("/work/src/gen.pb.cc")
+        assert not _walked(entity(K.FUNCTION_DECL, "ping", at=where, definition=True)).definitions
+
+    def test_a_definition_in_no_file_is_not_reported(self) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping", at=FakeLocation(None), definition=True)
+        assert not _walked(ping).definitions
+
+    def test_an_unnamed_definition_is_not_reported(self) -> None:
+        spelling = "(unnamed struct at main.cpp:1:1)"
+        unnamed = entity(K.STRUCT_DECL, spelling, usr="c:@S@Sa", definition=True)
+        assert not _walked(unnamed).definitions
+
+    def test_an_entity_with_no_usr_is_skipped(self) -> None:
+        assert not _walked(entity(K.FUNCTION_DECL, "ping", usr="", definition=True)).graph.names
+
+    def test_an_entity_met_twice_at_one_place_is_walked_once(self) -> None:
+        again = entity(K.FUNCTION_DECL, "ping", reference(K.CALL_EXPR, PONG))
+        assert "c:@ping" not in _walked(entity(K.FUNCTION_DECL, "ping"), again).graph.edges
+
+    def test_files_each_entity_under_its_spelling(self) -> None:
+        whole = entity(K.FUNCTION_DECL, "area", usr="c:@F@area#I#", definition=True)
+        real = entity(K.FUNCTION_DECL, "area", usr="c:@F@area#d#", definition=True)
+        assert _walked(whole, real).graph.names == {"area": {"c:@F@area#I#", "c:@F@area#d#"}}
+
+    def test_keys_a_file_local_entity_by_its_file(self) -> None:
+        helper = entity(K.FUNCTION_DECL, "helper", usr="c:main.cpp@F@helper#", definition=True)
+        assert set(_walked(helper).definitions) == {"c:main.cpp@F@helper#@/work/src/main.cpp"}
+
+    def test_keys_a_file_local_entity_by_its_first_declaration(self) -> None:
+        usr = "c:shared.h@F@helper#"
+        first = entity(K.FUNCTION_DECL, "helper", usr=usr, at=FakeLocation("/work/src/shared.h"))
+        helper = entity(K.FUNCTION_DECL, "helper", usr=usr, canonical=first, definition=True)
+        assert set(_walked(helper).definitions) == {f"{usr}@/work/src/shared.h"}
+
+
+@pytest.mark.unit
+class TestLabels:
+    def test_labels_a_member_function(self) -> None:
+        shape = entity(K.CLASS_DECL, "Shape", entity(K.CXX_METHOD, "area", definition=True))
+        assert _walked(shape).definitions["c:@area"].kind == "member function"
+
+    def test_labels_a_member_function_template(self) -> None:
+        maker = entity(K.CLASS_DECL, "Maker", entity(K.FUNCTION_TEMPLATE, "make", definition=True))
+        assert _walked(maker).definitions["c:@make"].kind == "member function template"
+
+    def test_labels_a_function_template(self) -> None:
+        twice = entity(K.FUNCTION_TEMPLATE, "twice", definition=True)
+        assert _walked(twice).definitions["c:@twice"].kind == "function template"
+
+    def test_labels_a_static_data_member(self) -> None:
+        config = entity(K.STRUCT_DECL, "Config", entity(K.VAR_DECL, "count", definition=True))
+        assert _walked(config).definitions["c:@count"].kind == "static data member"
+
+    def test_labels_a_typedef_as_a_type_alias(self) -> None:
+        meters = entity(K.TYPEDEF_DECL, "Meters", definition=True)
+        assert _walked(meters).definitions["c:@Meters"].kind == "type alias"
+
+    def test_labels_an_enumerator(self) -> None:
+        green = entity(K.ENUM_CONSTANT_DECL, "Green", definition=True)
+        assert _walked(entity(K.ENUM_DECL, "Color", green)).definitions["c:@Green"].kind == (
+            "enumerator"
+        )
+
+
+@pytest.mark.unit
+class TestQualifiedName:
+    def test_joins_the_enclosing_scopes(self) -> None:
+        area = entity(K.CXX_METHOD, "area")
+        entity(K.NAMESPACE, "geo", entity(K.CLASS_DECL, "Shape", area))
+        assert qualified_name(_cursor(area)) == "geo::Shape::area"
+
+    def test_names_an_anonymous_namespace(self) -> None:
+        hidden = entity(K.FUNCTION_DECL, "hidden")
+        entity(K.NAMESPACE, "", hidden)
+        assert qualified_name(_cursor(hidden)) == "(anonymous namespace)::hidden"
+
+    def test_leaves_out_an_unnamed_class(self) -> None:
+        part = entity(K.FIELD_DECL, "part")
+        entity(K.CLASS_DECL, "Counter", entity(K.UNION_DECL, "", part, usr="c:@U@Ua"))
+        assert qualified_name(_cursor(part)) == "Counter::part"
+
+
+@pytest.mark.unit
+class TestEnclosing:
+    def test_a_member_reaches_its_class(self) -> None:
+        assert _walked(SHAPE).graph.edges["c:@area"] == {"c:@Shape"}
+
+    def test_a_class_reaches_its_constructor(self) -> None:
+        built = entity(K.CONSTRUCTOR, "Shape", usr="c:@S@Shape@F@Shape#")
+        shape = entity(K.CLASS_DECL, "Shape", built)
+        assert _walked(shape).graph.edges["c:@Shape"] == {"c:@S@Shape@F@Shape#"}
+
+    def test_a_class_reaches_its_destructor(self) -> None:
+        shape = entity(K.CLASS_DECL, "Shape", entity(K.DESTRUCTOR, "~Shape"))
+        assert _walked(shape).graph.edges["c:@Shape"] == {"c:@~Shape"}
+
+    def test_a_class_reaches_its_constructor_template(self) -> None:
+        built = entity(K.FUNCTION_TEMPLATE, "Maker<T>", usr="c:@S@Maker@FT@Maker")
+        maker = entity(K.CLASS_DECL, "Maker", built)
+        assert _walked(maker).graph.edges["c:@Maker"] == {"c:@S@Maker@FT@Maker"}
+
+    def test_a_class_does_not_reach_a_member_function_template(self) -> None:
+        maker = entity(K.CLASS_DECL, "Maker", entity(K.FUNCTION_TEMPLATE, "make"))
+        assert "c:@Maker" not in _walked(maker).graph.edges
+
+    def test_a_class_reaches_its_virtual_member(self) -> None:
+        shape = entity(K.CLASS_DECL, "Shape", entity(K.CXX_METHOD, "draw", virtual=True))
+        assert _walked(shape).graph.edges["c:@Shape"] == {"c:@draw"}
+
+    def test_a_class_does_not_reach_a_plain_member(self) -> None:
+        assert "c:@Shape" not in _walked(SHAPE).graph.edges
+
+    def test_an_enumerator_reaches_its_enumeration(self) -> None:
+        color = entity(K.ENUM_DECL, "Color", entity(K.ENUM_CONSTANT_DECL, "Green"))
+        assert _walked(color).graph.edges["c:@Green"] == {"c:@Color"}
+
+    def test_a_class_reaches_its_base(self) -> None:
+        base = entity(K.CLASS_DECL, "Base")
+        named = FakeCursor(K.CXX_BASE_SPECIFIER, children=[reference(K.TYPE_REF, base)])
+        derived = entity(K.CLASS_DECL, "Derived", named)
+        assert _walked(derived).graph.edges["c:@Derived"] == {"c:@Base"}
+
+    def test_a_statement_outside_every_entity_is_ignored(self) -> None:
+        checked = FakeCursor(K.STATIC_ASSERT, children=[reference(K.CALL_EXPR, PONG)])
+        assert not _walked(checked).graph.edges
+
+
+@pytest.mark.unit
+class TestRoots:
+    def test_main_is_a_named_root(self) -> None:
+        assert _walked(entity(K.FUNCTION_DECL, "main")).roots.named == {"main": {"c:@main"}}
+
+    def test_a_qualified_root_matches_its_full_name(self) -> None:
+        run = entity(K.FUNCTION_DECL, "run", usr="c:@N@app@F@run#")
+        named = _walked(entity(K.NAMESPACE, "app", run)).roots.named
+        assert named == {"app::run": {"c:@N@app@F@run#"}}
+
+    def test_a_function_sharing_only_the_last_name_is_no_root(self) -> None:
+        assert not _walked(entity(K.FUNCTION_DECL, "run")).roots.named
+
+    def test_a_function_declared_in_a_root_header_is_a_root(self) -> None:
+        opened = entity(K.FUNCTION_DECL, "open", at=FakeLocation(HEADER))
+        assert _walked(opened).roots.declared == {HEADER: {"c:@open"}}
+
+    def test_a_class_declared_in_a_root_header_is_no_root(self) -> None:
+        assert not _walked(entity(K.CLASS_DECL, "Api", at=FakeLocation(HEADER))).roots.declared
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("source_ranges")
+class TestInitializers:
+    def test_a_variable_initialized_by_a_call_is_a_root(self) -> None:
+        call = reference(K.CALL_EXPR, entity(K.FUNCTION_DECL, "compute"))
+        computed = entity(K.VAR_DECL, "computed", call, definition=True)
+        assert _walked(computed).roots.initialized == {"c:@computed"}
+
+    def test_a_variable_initialized_by_a_constexpr_call_is_no_root(self) -> None:
+        square = entity(K.FUNCTION_DECL, "square", leading=("constexpr", "int"))
+        squared = entity(K.VAR_DECL, "squared", reference(K.CALL_EXPR, square), definition=True)
+        assert not _walked(squared).roots.initialized
+
+    def test_two_variables_calling_one_constexpr_function_are_no_roots(self) -> None:
+        square = entity(K.FUNCTION_DECL, "square", leading=("consteval", "int"))
+        first = entity(K.VAR_DECL, "first", reference(K.CALL_EXPR, square), definition=True)
+        second = entity(K.VAR_DECL, "second", reference(K.CALL_EXPR, square), definition=True)
+        assert not _walked(first, second).roots.initialized
+
+    def test_a_variable_initialized_through_an_unknown_callee_is_a_root(self) -> None:
+        via = entity(K.VAR_DECL, "via", reference(K.CALL_EXPR, None), definition=True)
+        assert _walked(via).roots.initialized == {"c:@via"}
+
+    def test_a_variable_initialized_without_a_call_is_no_root(self) -> None:
+        literal = FakeCursor(K.INTEGER_LITERAL)
+        assert not _walked(entity(K.VAR_DECL, "limit", literal, definition=True)).roots.initialized
+
+    def test_a_variable_declaration_is_no_root(self) -> None:
+        call = reference(K.CALL_EXPR, entity(K.FUNCTION_DECL, "compute"))
+        assert not _walked(entity(K.VAR_DECL, "computed", call)).roots.initialized
+
+
+@pytest.mark.unit
+class TestReferences:
+    def test_a_call_reaches_the_callee(self) -> None:
+        assert _in_ping(reference(K.CALL_EXPR, PONG)).graph.edges["c:@ping"] == {"c:@pong"}
+
+    def test_a_reference_deep_in_a_body_is_found(self) -> None:
+        returned = FakeCursor(K.RETURN_STMT, children=[reference(K.DECL_REF_EXPR, PONG)])
+        body = FakeCursor(K.COMPOUND_STMT, children=[returned])
+        assert _in_ping(body).graph.edges["c:@ping"] == {"c:@pong"}
+
+    def test_a_second_call_reaches_nothing_more(self) -> None:
+        calls = (reference(K.CALL_EXPR, PONG), reference(K.CALL_EXPR, PONG))
+        assert _in_ping(*calls).graph.edges["c:@ping"] == {"c:@pong"}
+
+    def test_a_member_reference_reaches_the_member_and_its_class(self) -> None:
+        member = reference(K.MEMBER_REF_EXPR, AREA)
+        assert _in_ping(member).graph.edges["c:@ping"] == {"c:@area", "c:@Shape"}
+
+    def test_a_global_variable_is_followed(self) -> None:
+        limit = reference(K.DECL_REF_EXPR, entity(K.VAR_DECL, "kLimit"))
+        assert _in_ping(limit).graph.edges["c:@ping"] == {"c:@kLimit"}
+
+    def test_a_local_variable_is_not_followed(self) -> None:
+        count = entity(K.VAR_DECL, "count")
+        ping = entity(K.FUNCTION_DECL, "ping", reference(K.DECL_REF_EXPR, count))
+        count.parent = ping
+        assert "c:@ping" not in _walked(ping).graph.edges
+
+    def test_a_parameter_is_not_followed(self) -> None:
+        parameter = reference(K.DECL_REF_EXPR, entity(K.PARM_DECL, "n"))
+        assert "c:@ping" not in _in_ping(parameter).graph.edges
+
+    def test_a_reference_to_nothing_is_not_followed(self) -> None:
+        assert "c:@ping" not in _in_ping(reference(K.TYPE_REF, None)).graph.edges
+
+
+@pytest.mark.unit
+class TestTemplates:
+    def test_a_specialization_comes_from_its_template(self) -> None:
+        walker = _walker(FakeLibrary(templates={TWICE: TWICE_TEMPLATE}))
+        assert walker.pattern(_cursor(TWICE)) == "c:@FT@>1#Ttwice#t0.0#"
+
+    def test_a_template_is_its_own_pattern(self) -> None:
+        walker = _walker(FakeLibrary(templates={TWICE: TWICE_TEMPLATE}))
+        assert walker.pattern(_cursor(TWICE_TEMPLATE)) == "c:@FT@>1#Ttwice#t0.0#"
+
+    def test_a_member_of_an_instantiation_comes_from_the_template(self) -> None:
+        walker = _walker(FakeLibrary(templates={BOX_OF_INT: BOX}))
+        assert walker.pattern(_cursor(GET)) == "c:@ST>1#T@Box@F@get#"
+
+    def test_an_explicit_specialization_is_its_own_pattern(self) -> None:
+        walker = _walker(FakeLibrary(templates={HOLDER_OF_INT: HOLDER}))
+        assert walker.pattern(_cursor(HOLDER_OF_INT)) == "c:@S@Holder>#I"
+
+    def test_the_targets_of_a_specialization_hold_its_template(self) -> None:
+        walker = _walker(FakeLibrary(templates={TWICE: TWICE_TEMPLATE}))
+        assert walker.targets(_cursor(TWICE)) == ("c:@F@twice<#I>#I#", "c:@FT@>1#Ttwice#t0.0#")
+
+    def test_the_targets_of_a_member_hold_its_class(self) -> None:
+        assert _walker().targets(_cursor(AREA)) == ("c:@Shape", "c:@area")
+
+
+@pytest.mark.unit
+class TestDependentNames:
+    def test_an_overloaded_name_falls_back_on_its_spelling(self) -> None:
+        overloaded = reference(K.OVERLOADED_DECL_REF, None, spelling="convert")
+        assert _in_ping(overloaded).graph.fallbacks == {"c:@ping": {"convert"}}
+
+    def test_an_unresolved_member_falls_back_on_its_name(self) -> None:
+        member = reference(K.MEMBER_REF_EXPR, None, tokens=("t", ".", "frob"))
+        assert _in_ping(member).graph.fallbacks == {"c:@ping": {"frob"}}
+
+    def test_a_resolved_member_does_not_fall_back(self) -> None:
+        member = reference(K.MEMBER_REF_EXPR, AREA, tokens=("s", ".", "area"))
+        assert not _in_ping(member).graph.fallbacks
+
+    def test_an_unresolved_bare_name_does_not_fall_back(self) -> None:
+        bare = reference(K.DECL_REF_EXPR, None, tokens=("produce",))
+        assert not _in_ping(bare).graph.fallbacks
+
+    def test_a_dependent_subscript_falls_back_on_its_operator(self) -> None:
+        subscript = reference(K.ARRAY_SUBSCRIPT_EXPR, None, types=DEPENDENT)
+        assert _in_ping(subscript).graph.fallbacks == {"c:@ping": {"operator[]"}}
+
+    def test_a_dependent_call_of_an_object_falls_back_on_its_operator(self) -> None:
+        call = reference(K.CALL_EXPR, entity(K.PARM_DECL, "functor"), types=DEPENDENT)
+        assert _in_ping(call).graph.fallbacks == {"c:@ping": {"operator()"}}
+
+    def test_a_dependent_call_of_a_function_does_not_fall_back(self) -> None:
+        assert not _in_ping(reference(K.CALL_EXPR, PONG, types=DEPENDENT)).graph.fallbacks
+
+    def test_a_dependent_operator_falls_back_on_the_name_libclang_gives(self) -> None:
+        plus = reference(K.BINARY_OPERATOR, None, types=DEPENDENT)
+        library = FakeLibrary(operators={plus: "operator+"})
+        assert _in_ping(plus, library=library).graph.fallbacks == {"c:@ping": {"operator+"}}
+
+    def test_an_operator_libclang_cannot_name_does_not_fall_back(self) -> None:
+        assert not _in_ping(reference(K.BINARY_OPERATOR, None, types=DEPENDENT)).graph.fallbacks
+
+    def test_an_operator_on_known_types_does_not_fall_back(self) -> None:
+        plus = reference(K.BINARY_OPERATOR, None)
+        library = FakeLibrary(operators={plus: "operator+"})
+        assert not _in_ping(plus, library=library).graph.fallbacks
+
+    def test_a_fallback_inside_the_trees_is_a_site(self) -> None:
+        at = FakeLocation(SOURCE, 4, 9)
+        overloaded = reference(K.OVERLOADED_DECL_REF, None, spelling="convert", at=at)
+        assert _in_ping(overloaded).sites == {Site(SOURCE, 4, 9, "convert")}
+
+    def test_a_fallback_outside_the_trees_is_no_site(self) -> None:
+        at = FakeLocation(OUTSIDE)
+        overloaded = reference(K.OVERLOADED_DECL_REF, None, spelling="convert", at=at)
+        assert not _in_ping(overloaded).sites
+
+
+@pytest.mark.unit
+class TestRangeFor:
+    def test_reaches_begin_and_end(self) -> None:
+        reached = _looping_over(FakeType(declaration=VECTOR)).graph.edges["c:@ping"]
+        assert {"c:@begin", "c:@end"} <= reached
+
+    def test_reaches_what_the_iterator_from_begin_needs(self) -> None:
+        reached = _looping_over(FakeType(declaration=VECTOR)).graph.edges["c:@ping"]
+        assert {"c:@operator!=", "c:@operator*", "c:@operator++"} <= reached
+
+    def test_a_class_without_begin_falls_back_on_the_names_a_loop_needs(self) -> None:
+        bag = FakeType(declaration=entity(K.CLASS_DECL, "Bag"))
+        assert _looping_over(bag).graph.fallbacks == {"c:@ping": RANGE_FALLBACKS}
+
+    def test_a_dependent_range_falls_back_on_the_names_a_loop_needs(self) -> None:
+        dependent = FakeType(TypeKind.DEPENDENT)
+        assert _looping_over(dependent).graph.fallbacks == {"c:@ping": RANGE_FALLBACKS}
+
+    def test_an_array_neither_reaches_nor_falls_back(self) -> None:
+        assert not _looping_over(FakeType(TypeKind.CONSTANTARRAY)).graph.fallbacks
+
+    def test_an_instantiation_reaches_the_members_of_its_template(self) -> None:
+        library = FakeLibrary(templates={VECTOR_OF_INT: VECTOR})
+        looped = _looping_over(FakeType(declaration=VECTOR_OF_INT), library)
+        assert "c:@begin" in looped.graph.edges["c:@ping"]
+
+
+@pytest.mark.unit
+class TestCoroutines:
+    def test_reaches_its_promise_type(self) -> None:
+        assert "c:@promise_type" in _coroutine_returning(TASK).graph.edges["c:@tick"]
+
+    def test_reaches_each_member_of_its_promise(self) -> None:
+        reached = _coroutine_returning(TASK).graph.edges["c:@tick"]
+        assert {"c:@get_return_object", "c:@initial_suspend"} <= reached
+
+    def test_reaches_the_awaiter_a_promise_member_returns(self) -> None:
+        assert AWAITED <= _coroutine_returning(TASK).graph.edges["c:@tick"]
+
+    def test_reaches_a_promise_named_through_an_alias(self) -> None:
+        assert "c:@return_void" in _coroutine_returning(ALIAS_TASK).graph.edges["c:@tick"]
+
+    def test_with_no_promise_type_falls_back_on_the_traits(self) -> None:
+        fallbacks = _coroutine_returning(None).graph.fallbacks
+        assert fallbacks == {"c:@tick": {"coroutine_traits", "promise_type"}}
+
+    def test_a_body_not_ending_in_a_coroutine_body_is_no_coroutine(self) -> None:
+        tick = entity(K.FUNCTION_DECL, "tick", FakeCursor(K.COMPOUND_STMT))
+        assert not _walked(tick).graph.fallbacks

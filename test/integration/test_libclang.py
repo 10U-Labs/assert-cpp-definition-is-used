@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING
+
+import pytest
+from test_trees import BROKEN, COROUTINE, MISSING_UNIT, ROOTS, WIDE
+
+from assert_cpp_definition_is_used.scanner import ScanError, load
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from test_fixture_types import ScanOf
+
+    from assert_cpp_definition_is_used.scanner import Scan
+
+WIDE_DEAD = {
+    "Base",
+    "Base::inherited",
+    "Boxed",
+    "Counter::part",
+    "Counter::whole",
+    "Derived",
+    "Derived::poke",
+    "call_helper",
+    "corner",
+    "helper_dep",
+    "kAnonTwo",
+    "loop_dependent",
+}
+
+WIDE_FALLBACKS = {
+    "begin",
+    "convert",
+    "coroutine_traits",
+    "end",
+    "helper_dep",
+    "inherited",
+    "operator!=",
+    "operator()",
+    "operator*",
+    "operator+",
+    "operator++",
+    "operator+=",
+    "operator-",
+    "operator<",
+    "operator==",
+    "operator[]",
+    "promise_type",
+    "size",
+    "stat",
+    "value",
+}
+
+
+def _dead_names(result: Scan) -> set[str]:
+    return {definition.name for definition in result.dead()}
+
+
+def _kind_of(result: Scan, name: str) -> str:
+    return next(d.kind for d in result.definitions.values() if d.name == name)
+
+
+@pytest.mark.integration
+class TestLoad:
+    def test_finds_the_bundled_library(self) -> None:
+        assert "libclang" in os.path.basename(load(None))
+
+    def test_keeps_a_named_library(self) -> None:
+        bundled = load(None)
+        assert load(bundled) == bundled
+
+    def test_a_file_that_is_no_library_is_an_error(self, tmp_path: Path) -> None:
+        fake = tmp_path / "libclang.so"
+        fake.write_text("not a library\n", encoding="utf-8")
+        with pytest.raises(ScanError, match="as libclang"):
+            load(str(fake))
+
+
+@pytest.mark.integration
+class TestScanOfWideSample:
+    def test_reports_exactly_the_dead_definitions(self, scan_of: ScanOf) -> None:
+        assert _dead_names(scan_of(WIDE, 1, ())) == WIDE_DEAD
+
+    def test_falls_back_on_each_dependent_name(self, scan_of: ScanOf) -> None:
+        assert {site.name for site in scan_of(WIDE, 1, ()).sites} == WIDE_FALLBACKS
+
+    def test_names_no_fallback_outside_the_trees(self, scan_of: ScanOf) -> None:
+        assert "measure" not in {site.name for site in scan_of(WIDE, 1, ()).sites}
+
+    def test_roots_the_variables_initialized_by_a_call(self, scan_of: ScanOf) -> None:
+        assert scan_of(WIDE, 1, ()).roots.initialized == {"c:@computed", "c:@via"}
+
+    def test_roots_main(self, scan_of: ScanOf) -> None:
+        assert scan_of(WIDE, 1, ()).roots.named == {"main": {"c:@F@main#"}}
+
+    def test_parses_without_errors(self, scan_of: ScanOf) -> None:
+        assert not scan_of(WIDE, 1, ()).errors
+
+    def test_keys_a_file_local_function_by_its_file(self, scan_of: ScanOf) -> None:
+        keys = scan_of(WIDE, 1, ()).definitions
+        assert any(key.endswith("counter.cpp") and "file_local" in key for key in keys)
+
+    def test_names_an_anonymous_namespace(self, scan_of: ScanOf) -> None:
+        names = {d.name for d in scan_of(WIDE, 1, ()).definitions.values()}
+        assert "(anonymous namespace)::hidden" in names
+
+    def test_labels_a_constructor_template(self, scan_of: ScanOf) -> None:
+        assert _kind_of(scan_of(WIDE, 1, ()), "Maker::Maker") == "member function template"
+
+    def test_labels_a_conversion_function(self, scan_of: ScanOf) -> None:
+        assert _kind_of(scan_of(WIDE, 1, ()), "Flag::operator bool") == "conversion function"
+
+    def test_labels_a_destructor(self, scan_of: ScanOf) -> None:
+        assert _kind_of(scan_of(WIDE, 1, ()), "Counter::~Counter") == "destructor"
+
+    def test_labels_an_explicit_specialization_by_its_own_kind(self, scan_of: ScanOf) -> None:
+        kinds = {d.kind for d in scan_of(WIDE, 1, ()).definitions.values() if d.name == "Holder"}
+        assert kinds == {"class template", "class template partial specialization", "struct"}
+
+    def test_a_pool_reports_what_one_process_does(self, scan_of: ScanOf) -> None:
+        assert _dead_names(scan_of(WIDE, 2, ())) == WIDE_DEAD
+
+
+@pytest.mark.integration
+class TestScanOfOtherSamples:
+    def test_a_coroutine_template_reaches_its_promise(self, scan_of: ScanOf) -> None:
+        assert not scan_of(COROUTINE, 1, ()).dead()
+
+    def test_a_header_roots_what_it_declares(self, scan_of: ScanOf) -> None:
+        assert _dead_names(scan_of(ROOTS, 1, ("include/api.h",))) == {"app::idle", "run"}
+
+    def test_a_named_root_matches_its_qualified_name(self, scan_of: ScanOf) -> None:
+        assert set(scan_of(ROOTS, 1, ()).roots.named) == {"app::run"}
+
+    def test_a_parse_error_is_collected(self, scan_of: ScanOf) -> None:
+        assert "use of undeclared identifier" in scan_of(BROKEN, 1, ()).errors[0]
+
+    def test_a_missing_source_file_is_collected(self, scan_of: ScanOf) -> None:
+        assert "cannot parse" in scan_of(MISSING_UNIT, 1, ()).errors[0]
