@@ -54,11 +54,17 @@ class FakeTypes:
 
 
 @dataclass(frozen=True)
+class Redeclarations:
+    first: FakeCursor | None = None
+    definition: FakeCursor | None = None
+
+
+@dataclass(frozen=True)
 class Facts:
     definition: bool = False
     virtual: bool = False
     referenced: FakeCursor | None = None
-    canonical: FakeCursor | None = None
+    redeclarations: Redeclarations = field(default_factory=Redeclarations)
     tokens: tuple[str, ...] = ()
     leading: tuple[str, ...] = ()
     types: FakeTypes = field(default_factory=FakeTypes)
@@ -91,7 +97,7 @@ class FakeCursor:
 
     @property
     def canonical(self) -> FakeCursor:
-        return self.facts.canonical or self
+        return self.facts.redeclarations.first or self
 
     @property
     def referenced(self) -> FakeCursor | None:
@@ -122,6 +128,9 @@ class FakeCursor:
 
     def get_children(self) -> Iterator[FakeCursor]:
         return iter(self.children)
+
+    def get_definition(self) -> FakeCursor | None:
+        return self.facts.redeclarations.definition
 
     def get_tokens(self) -> list[FakeToken]:
         return [FakeToken(spelling) for spelling in self.facts.tokens]

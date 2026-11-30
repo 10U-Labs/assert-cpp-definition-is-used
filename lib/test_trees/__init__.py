@@ -29,6 +29,8 @@ ROOTS = {
 BROKEN = {"src/main.cpp": "broken/main.cpp"}
 CLEAN = {"src/main.cpp": "clean/main.cpp"}
 STANDARD = {"src/main.cpp": "standard/main.cpp"}
+REDECLARED = {"src/main.cpp": "redeclared/main.cpp"}
+VECTOR_LOOP = {"src/main.cpp": "vector_loop/main.cpp"}
 WIDE = {
     "include/coro.h": CORO_HEADER,
     "include/outside.h": "wide/outside.h",

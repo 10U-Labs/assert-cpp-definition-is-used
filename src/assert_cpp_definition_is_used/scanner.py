@@ -686,7 +686,9 @@ class Walker:
         declaration = of.get_canonical().get_declaration()
         if declaration is None or _kind(declaration) not in CLASS_KINDS:
             return None
-        return self._origin(declaration)
+        origin = self._origin(declaration)
+        definition = origin.get_definition()
+        return origin if definition is None else definition
 
     def _link_members(
         self, owner: str, holder: Cursor | None, names: Sequence[str]

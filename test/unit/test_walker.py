@@ -14,6 +14,7 @@ from test_doubles import (
     FakeLocation,
     FakeType,
     FakeTypes,
+    Redeclarations,
     entity,
     reference,
     translation_unit,
@@ -79,6 +80,9 @@ VECTOR = entity(
     entity(K.CXX_METHOD, "end"),
 )
 VECTOR_OF_INT = entity(K.CLASS_DECL, "Vec", usr="c:@S@Vec>#I")
+REDECLARED_VECTOR = entity(
+    K.CLASS_TEMPLATE, "Vec", redeclarations=Redeclarations(definition=VECTOR)
+)
 AWAITER = entity(
     K.STRUCT_DECL,
     "Awaiter",
@@ -138,6 +142,11 @@ def _looping_over(over: FakeType, library: FakeLibrary | None = None) -> Scan:
         FakeCursor(K.COMPOUND_STMT),
     )
     return _in_ping(loop, library=library)
+
+
+def _looping_over_an_instance_of(template: FakeCursor) -> Scan:
+    library = FakeLibrary(templates={VECTOR_OF_INT: template})
+    return _looping_over(FakeType(declaration=VECTOR_OF_INT), library)
 
 
 def _coroutine_returning(task: FakeCursor | None) -> Scan:
@@ -233,7 +242,10 @@ class TestDefinitions:
     def test_keys_a_file_local_entity_by_its_first_declaration(self) -> None:
         usr = "c:shared.h@F@helper#"
         first = entity(K.FUNCTION_DECL, "helper", usr=usr, at=FakeLocation("/work/src/shared.h"))
-        helper = entity(K.FUNCTION_DECL, "helper", usr=usr, canonical=first, definition=True)
+        redeclarations = Redeclarations(first=first)
+        helper = entity(
+            K.FUNCTION_DECL, "helper", usr=usr, redeclarations=redeclarations, definition=True
+        )
         assert set(_walked(helper).definitions) == {f"{usr}@/work/src/shared.h"}
 
 
@@ -542,9 +554,14 @@ class TestRangeFor:
         assert not _looping_over(FakeType(TypeKind.CONSTANTARRAY)).graph.fallbacks
 
     def test_an_instantiation_reaches_the_members_of_its_template(self) -> None:
-        library = FakeLibrary(templates={VECTOR_OF_INT: VECTOR})
-        looped = _looping_over(FakeType(declaration=VECTOR_OF_INT), library)
+        assert "c:@begin" in _looping_over_an_instance_of(VECTOR).graph.edges["c:@ping"]
+
+    def test_a_redeclared_template_reaches_the_members_of_its_definition(self) -> None:
+        looped = _looping_over_an_instance_of(REDECLARED_VECTOR)
         assert "c:@begin" in looped.graph.edges["c:@ping"]
+
+    def test_a_redeclared_template_does_not_fall_back(self) -> None:
+        assert not _looping_over_an_instance_of(REDECLARED_VECTOR).graph.fallbacks
 
 
 @pytest.mark.unit

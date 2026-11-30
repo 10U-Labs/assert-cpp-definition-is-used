@@ -4,7 +4,17 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
-from test_trees import BROKEN, CLEAN, DEPENDENT, MUTUAL, POOL_RUN, RUN, STANDARD, WIDE
+from test_trees import (
+    BROKEN,
+    CLEAN,
+    DEPENDENT,
+    MUTUAL,
+    POOL_RUN,
+    RUN,
+    STANDARD,
+    VECTOR_LOOP,
+    WIDE,
+)
 
 if TYPE_CHECKING:
     from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf, WriteTree
@@ -45,6 +55,12 @@ class TestTheCommandAsAStep:
     @pytest.mark.usefixtures("standard_headers")
     def test_a_program_using_the_standard_library_is_checked(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(STANDARD, RUN) == STANDARD_FINDINGS
+
+    @pytest.mark.usefixtures("standard_headers")
+    def test_a_loop_over_a_vector_redeclared_by_format_falls_back_nowhere(
+        self, stderr_of: StderrOf
+    ) -> None:
+        assert not stderr_of(VECTOR_LOOP, ["--verbose", *RUN])
 
     def test_the_console_script_is_installed(
         self, write_tree: WriteTree, chosen_libclang: list[str]

@@ -13,6 +13,7 @@ from test_trees import (
     KINDS,
     MUTUAL,
     OVERLOADS,
+    REDECLARED,
     REGISTRAR,
     RUN,
     SAME_MEMBER,
@@ -108,6 +109,16 @@ class TestCallsTheCompilerMakes:
 
     def test_a_static_registrar_runs_before_main(self, exit_code_of: ExitCodeOf) -> None:
         assert exit_code_of(REGISTRAR, RUN) == EXIT_SUCCESS
+
+    def test_a_loop_over_a_redeclared_template_keeps_its_range_members(
+        self, exit_code_of: ExitCodeOf
+    ) -> None:
+        assert exit_code_of(REDECLARED, RUN) == EXIT_SUCCESS
+
+    def test_a_loop_over_a_redeclared_template_falls_back_nowhere(
+        self, stderr_of: StderrOf
+    ) -> None:
+        assert not stderr_of(REDECLARED, ["--verbose", *RUN])
 
     def test_a_coroutine_reaches_its_promise_type(self, stdout_of: StdoutOf) -> None:
         assert "promise_type" not in stdout_of(COROUTINE, RUN)
