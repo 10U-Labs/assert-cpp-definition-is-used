@@ -1,0 +1,86 @@
+---
+description: Assert every C++ definition is reached from a root of the program
+inputs:
+  build-dir:
+    description: Directory holding compile_commands.json
+    required: true
+  count:
+    default: "false"
+    description: Print only how many definitions are dead
+    required: false
+  exclude:
+    description: Glob patterns to exclude files (comma-separated)
+    required: false
+  fail-fast:
+    default: "false"
+    description: Exit on first finding
+    required: false
+  jobs:
+    description: How many translation units are parsed at once
+    required: false
+  libclang:
+    description: The libclang shared library to parse with
+    required: false
+  quiet:
+    default: "false"
+    description: Suppress output, exit code only
+    required: false
+  roots:
+    description: Fully qualified names of root functions (space-separated)
+    required: false
+  roots-declared-in:
+    description: Headers whose declared functions are roots (space-separated)
+    required: false
+  sources:
+    description: Trees whose translation units are parsed (space-separated)
+    required: false
+  trees:
+    description: Trees holding the definitions to check (space-separated)
+    required: true
+  verbose:
+    default: "false"
+    description: Show units parsed, fallbacks, findings and a summary
+    required: false
+  warn-only:
+    default: "false"
+    description: Always exit 0, report only
+    required: false
+name: Assert C++ Definition Is Used
+runs:
+  steps:
+    - run: python3 -m pip install assert-cpp-definition-is-used
+      shell: bash
+    - run: |
+        ARGS="--build-dir '${{ inputs.build-dir }}'"
+        [ "${{ inputs.quiet }}" = "true" ] && ARGS="$ARGS --quiet"
+        [ "${{ inputs.count }}" = "true" ] && ARGS="$ARGS --count"
+        [ "${{ inputs.verbose }}" = "true" ] && ARGS="$ARGS --verbose"
+        [ "${{ inputs.fail-fast }}" = "true" ] && ARGS="$ARGS --fail-fast"
+        [ "${{ inputs.warn-only }}" = "true" ] && ARGS="$ARGS --warn-only"
+        if [ -n "${{ inputs.exclude }}" ]; then
+          ARGS="$ARGS --exclude '${{ inputs.exclude }}'"
+        fi
+        if [ -n "${{ inputs.jobs }}" ]; then
+          ARGS="$ARGS --jobs '${{ inputs.jobs }}'"
+        fi
+        if [ -n "${{ inputs.libclang }}" ]; then
+          ARGS="$ARGS --libclang '${{ inputs.libclang }}'"
+        fi
+        set -f
+        for root in ${{ inputs.roots }}; do
+          ARGS="$ARGS --root '$root'"
+        done
+        for header in ${{ inputs.roots-declared-in }}; do
+          ARGS="$ARGS --roots-declared-in '$header'"
+        done
+        for tree in ${{ inputs.sources }}; do
+          ARGS="$ARGS --sources '$tree'"
+        done
+        TREES=""
+        for tree in ${{ inputs.trees }}; do
+          TREES="$TREES '$tree'"
+        done
+        set +f
+        eval "assert-cpp-definition-is-used $ARGS $TREES"
+      shell: bash
+  using: composite
