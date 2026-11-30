@@ -7,37 +7,30 @@ description: Start, restart or stop the autopilot reminders, which keep the sess
 
 The autopilot is a set of scheduled reminders. Together they keep the session solving the open issues, in the order their `blocked by` edges set, until none is left that it can take. Then the autopilot ends itself, per "Ending itself".
 
-The session works on one issue or several at a time: the first listed issue that no open issue blocks, and any other listed issues it chooses to add.
+Starting the autopilot is the user's request to commit and push what it solves: its work goes to `main` without a further go-ahead, and each push closes at least one issue, with a `Closes #N` line for each in the commit that finishes it.
 
-Starting the autopilot is the user's request to commit and push what it solves: its work goes to `main` without a further go-ahead. A push carries one commit or several and goes when the session chooses, and each push closes at least one issue, with a `Closes #N` line for each in the commit that finishes it.
-
-Every part of the work, reading, searching and filing as well as code, is done in the session itself: no Agent or Workflow call takes any part of it.
-
-Fetch `CronCreate`, `CronList` and `CronDelete` with `ToolSearch` first, and with them `TaskCreate` and `TaskUpdate`, which the task list is kept with.
+Fetch `CronCreate`, `CronList` and `CronDelete` with `ToolSearch` first.
 
 ## Reminders
 
-A rule is a reminder only when it tells the session what to do next at the moment it fires: which work to take, to bring the task list up to date, to keep going, how to hand an issue over instead of stopping, and to end the autopilot when nothing is left. Every other rule the work is done under holds whether or not the autopilot is running, so it is a memory under `.claude/memories/`. That no test runs locally is a reminder as well, since without it the reminders that take work would draw the session to run a test locally to check the work it took.
+Each reminder states one rule and names one action. Each fires every fifteen minutes, on a minute of its own, and none falls on the hour or the half hour. A reminder fires only while the session is idle, which is why every command that can run long goes in the background.
 
-Before a reminder is added, the test is whether its rule would still hold with the autopilot stopped. When it would, the rule is written as a memory, and it is a reminder as well only when a reminder that fires would otherwise lead the session against it, as with the tests that run in CI alone, or when the user asks for it as a reminder, as with the task list.
-
-Each reminder is indivisible: it states one rule and names one action, so no rule can be quietly dropped from a merged block of text. A rule that names two actions is written as two reminders. The reminder that takes work is one rule, taking the issues in turn: listing them, taking the first, and listing them again once those close are its steps, so the same words hold at the first start and in the middle of work. The reminder about the task list is one rule as well, that the list holds what is left to do: adding a task, marking it, rewording it and deleting it are the steps that bring the list up to date.
-
-Each reminder fires every fifteen minutes, on a minute of its own at least two minutes from the next, and none falls on the hour or the half hour. A reminder fires only while the session is idle, which is why every command that can run long goes in the background.
-
-There are six. The first, on `3,18,33,48 * * * *`, is the reminder that takes work:
+There are six. The first, on `1,16,31,46 * * * *`, is the wait for CI:
 
 ```text
-REMINDER: Run gh issue list --state open --limit 10000 --json number,title,labels --jq 'map(select(all(.labels[]; .name != "needs decision"))) | sort_by((if any(.labels[]; .name == "memories" or .name == "autopilot") then 0 else 1 end), .number) | map({number, title, labels: [.labels[].name]})' to list the open issues no label holds back, those labelled 'memories' or 'autopilot' first and then the rest, each part lowest number first; take the first issue it lists for which gh api repos/{owner}/{repo}/issues/<number>/dependencies/blocked_by --jq '.[].state' prints no open, alone or with other listed issues you choose to solve with it, and run the same command again when they close.
+REMINDER: While a CI run that a push of this session started is queued or in progress, only wait: no reading, edits, issue writing, commits or pushes, except what the user instructs, which is done in full at once.
 ```
 
-An issue labelled `memories` or `autopilot` changes a rule the session works under, so it is taken before any other: every issue solved after it is solved under the changed rule. Such an issue that an open issue blocks still waits for its blocker, so the first issue taken can be one of the others.
+The second, on `3,18,33,48 * * * *`, takes the work:
 
-The other five:
+```text
+REMINDER: Run gh issue list --state open --limit 10000 --json number,title,labels --jq 'map(select(all(.labels[]; .name != "needs decision"))) | sort_by(.number) | map({number, title, labels: [.labels[].name]})' to list the open issues no label holds back, lowest number first; take the first issue it lists for which gh api repos/{owner}/{repo}/issues/<number>/dependencies/blocked_by --jq '.[].state' prints no open, alone or with other listed issues you choose to solve with it, and run the same command again when they close.
+```
+
+The other four:
 
 | Cron | Prompt |
 | --- | --- |
-| `5,20,35,50 * * * *` | `REMINDER: Bring the task list up to date with TaskCreate and TaskUpdate: a piece of work that has come up is a task on it, a task is marked in progress when its work starts and completed when it ends, a task whose work changed is reworded, a task no longer needed is deleted, and so is each completed one, so that the list holds what is left to do.` |
 | `7,22,37,52 * * * *` | `REMINDER: When the listing names no issue that can be taken, end the autopilot: CronDelete every job that CronList returns.` |
 | `9,24,39,54 * * * *` | `REMINDER: Continue autonomously: while an open issue can be taken, do not stop to ask or to report.` |
 | `11,26,41,56 * * * *` | `REMINDER: When an issue you are working on cannot go on without a person's answer, hand it to a person by labelling it 'needs decision'.` |
@@ -47,13 +40,11 @@ In a prompt, `<number>` stands for the issue being checked, and `gh api` fills i
 
 An issue can be taken when the listing names it and no open issue blocks it. A listing that names no issue has none that can be taken.
 
+After a push the session does nothing else until every run the push started has ended, while a background command watches each run. What the user instructs is the one exception: the session does it in full during the wait, and a change it makes is committed and pushed, with the runs of that push watched as well. Another reminder that fires during that wait does not end it: the session ends its turn again.
+
 ## Ending itself
 
-The autopilot ends itself when nothing is left for it to do: no issue can be taken. That is so when no issue is open, and when each open issue carries a label that holds it back or is blocked by an open issue.
-
-Left running, the reminders would wake the session every few minutes for nothing, until the session ends or their thirty days are up.
-
-The reminder on `7,22,37,52 * * * *` says so every fifteen minutes, and the session does not wait for it: the moment it finds nothing left, it ends the autopilot.
+The autopilot ends itself when no issue can be taken: no issue is open, or each open issue carries a label that holds it back or is blocked by an open issue. The reminder on `7,22,37,52 * * * *` says so, and the session does not wait for it: the moment it finds nothing left, it ends the autopilot.
 
 1. Run the listing's command, so that what is found is how the issues stand now. When it names an issue that can be taken after all, take it and do not end.
 2. Run "Stop".
@@ -65,7 +56,7 @@ The autopilot does not start again by itself. An issue opened later, or a label 
 
 ## Start
 
-Each `--skip-label <label>` puts `map(select(all(.labels[]; .name != "<label>"))) |` and a space at the very start of the listing's `--jq` program, and appends `An issue labelled '<label>' is left to a person, whatever else it carries.` to the reminder that takes work. The filter stays in the `--jq` program and never moves to `--label` or `--search`, which the sibling repositories found to send the listing through GitHub's search and its limit of 1000 issues. A `--skip-label` that names `needs decision` changes nothing, since the listing leaves that label out as it stands.
+Each `--skip-label <label>` puts `map(select(all(.labels[]; .name != "<label>"))) |` and a space at the very start of the listing's `--jq` program, and appends `An issue labelled '<label>' is left to a person, whatever else it carries.` to the reminder that takes work. The filter stays in the `--jq` program and never moves to `--label` or `--search`, which send the listing through GitHub's search and its limit of 1000 issues.
 
 An issue is blocked while `gh api repos/{owner}/{repo}/issues/<number>/dependencies/blocked_by` lists an open issue.
 
