@@ -108,6 +108,10 @@ headers use, and every kind added after LLVM 18. A node of a kind they do
 not list is searched for references inside a definition and passed over
 outside one, as an unexposed node is.
 
+Each release is tested with LLVM 22's libclang, through the bundled
+bindings and through LLVM 22's own, apt.llvm.org's `python3-clang-22`,
+put ahead of them on `PYTHONPATH`.
+
 ## What a definition is
 
 Every one of these is checked:

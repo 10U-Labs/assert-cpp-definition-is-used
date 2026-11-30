@@ -4,10 +4,12 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
-from test_trees import BROKEN, CLEAN, DEPENDENT, MUTUAL, POOL_RUN, RUN, WIDE
+from test_trees import BROKEN, CLEAN, DEPENDENT, MUTUAL, POOL_RUN, RUN, STANDARD, WIDE
 
 if TYPE_CHECKING:
     from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf, WriteTree
+
+STANDARD_FINDINGS = "src/main.cpp:14:5: function unused is reached from no root\n"
 
 
 @pytest.mark.e2e
@@ -33,10 +35,16 @@ class TestTheCommandAsAStep:
     def test_parallel_parsing_counts_the_wide_program(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(WIDE, ["--count", *POOL_RUN]) == "13\n"
 
-    def test_the_console_script_is_installed(self, write_tree: WriteTree) -> None:
+    @pytest.mark.usefixtures("standard_headers")
+    def test_a_program_using_the_standard_library_is_checked(self, stdout_of: StdoutOf) -> None:
+        assert stdout_of(STANDARD, RUN) == STANDARD_FINDINGS
+
+    def test_the_console_script_is_installed(
+        self, write_tree: WriteTree, chosen_libclang: list[str]
+    ) -> None:
         write_tree(MUTUAL)
         result = subprocess.run(
-            ["assert-cpp-definition-is-used", *RUN],
+            ["assert-cpp-definition-is-used", *RUN, *chosen_libclang],
             capture_output=True,
             text=True,
             check=False,

@@ -104,6 +104,46 @@ jobs:
         run: >-
           PYTHONPATH=lib
           python3 -m pytest test/e2e/ --verbose --pythonwarnings=error
+  e2e-tests-llvm-22:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install LLVM 22
+        run: |
+          CODENAME=$(lsb_release -cs)
+          REPO="https://apt.llvm.org/$CODENAME/"
+          SUITE="llvm-toolchain-$CODENAME-22"
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb $REPO $SUITE main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-22.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libclang1-22 libclang-common-22-dev python3-clang-22
+      - name: Install dependencies
+        run: pip install pytest -e .
+      - name: E2E tests with LLVM 22
+        run: |
+          BINDINGS="$RUNNER_TEMP/bindings"
+          mkdir -p "$BINDINGS"
+          if [ "${{ matrix.bindings }}" = llvm ]; then
+            CINDEX=$(dpkg -L python3-clang-22 | grep '/clang/cindex.py$')
+            ln -s "$(dirname "$CINDEX")" "$BINDINGS/clang"
+          fi
+          export PYTHONPATH="lib:$BINDINGS"
+          python3 -c "import clang.cindex; print(clang.cindex.__file__)"
+          python3 -m pytest test/e2e/ --verbose --pythonwarnings=error \
+            --libclang /usr/lib/llvm-22/lib/libclang-22.so.1
+    strategy:
+      matrix:
+        bindings:
+          - llvm
+          - wheel
   integration-tests:
     runs-on: ubuntu-latest
     steps:
@@ -227,6 +267,7 @@ jobs:
       - assert-one-assert-per-pytest
       - assert-python-definition-is-used
       - e2e-tests
+      - e2e-tests-llvm-22
       - integration-tests
       - jscpd-src
       - jscpd-test

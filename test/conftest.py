@@ -16,6 +16,14 @@ if TYPE_CHECKING:
     from test_fixture_types import ExitCodeOf, RunCli, RunOver, StderrOf, StdoutOf, WriteTree
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--libclang",
+        default=None,
+        help="Run the end-to-end tests with this libclang in place of the bundled one.",
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "unit: unit tests")
     config.addinivalue_line("markers", "integration: integration tests")
