@@ -110,7 +110,7 @@ class TestCallsTheCompilerMakes:
     def test_a_static_registrar_runs_before_main(self, exit_code_of: ExitCodeOf) -> None:
         assert exit_code_of(REGISTRAR, RUN) == EXIT_SUCCESS
 
-    def test_a_loop_over_a_redeclared_template_keeps_its_range_members(
+    def test_an_instance_of_a_redeclared_template_keeps_what_it_uses(
         self, exit_code_of: ExitCodeOf
     ) -> None:
         assert exit_code_of(REDECLARED, RUN) == EXIT_SUCCESS

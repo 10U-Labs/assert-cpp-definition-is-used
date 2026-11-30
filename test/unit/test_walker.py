@@ -62,6 +62,16 @@ TWICE_TEMPLATE = entity(K.FUNCTION_TEMPLATE, "twice", usr="c:@FT@>1#Ttwice#t0.0#
 GET = entity(K.CXX_METHOD, "get", usr="c:@S@Box>#I@F@get#")
 BOX_OF_INT = entity(K.STRUCT_DECL, "Box", GET, usr="c:@S@Box>#I")
 BOX = entity(K.CLASS_TEMPLATE, "Box", usr="c:@ST>1#T@Box")
+REDECLARED_BOX = entity(
+    K.CLASS_TEMPLATE,
+    "Box",
+    usr="c:@ST>1#T@Box",
+    at=FakeLocation(SOURCE, 7, 27),
+    redeclarations=Redeclarations(definition=BOX),
+)
+EARLY_BOX_OF_INT = entity(
+    K.STRUCT_DECL, "Box", usr="c:@S@Box>#I", at=FakeLocation(SOURCE, 7, 27)
+)
 HOLDER = entity(K.CLASS_TEMPLATE, "Holder", at=FakeLocation(SOURCE, 3, 8))
 HOLDER_OF_INT = entity(
     K.STRUCT_DECL, "Holder", usr="c:@S@Holder>#I", at=FakeLocation(SOURCE, 9, 8)
@@ -81,7 +91,10 @@ VECTOR = entity(
 )
 VECTOR_OF_INT = entity(K.CLASS_DECL, "Vec", usr="c:@S@Vec>#I")
 REDECLARED_VECTOR = entity(
-    K.CLASS_TEMPLATE, "Vec", redeclarations=Redeclarations(definition=VECTOR)
+    K.CLASS_TEMPLATE,
+    "Vec",
+    at=FakeLocation(SOURCE, 7, 27),
+    redeclarations=Redeclarations(definition=VECTOR),
 )
 AWAITER = entity(
     K.STRUCT_DECL,
@@ -466,6 +479,14 @@ class TestTemplates:
     def test_a_member_of_an_instantiation_comes_from_the_template(self) -> None:
         walker = _walker(FakeLibrary(templates={BOX_OF_INT: BOX}))
         assert walker.pattern(_cursor(GET)) == "c:@ST>1#T@Box@F@get#"
+
+    def test_a_member_of_an_instance_of_a_redeclared_template_comes_from_it(self) -> None:
+        walker = _walker(FakeLibrary(templates={BOX_OF_INT: REDECLARED_BOX}))
+        assert walker.pattern(_cursor(GET)) == "c:@ST>1#T@Box@F@get#"
+
+    def test_an_instance_named_before_its_template_is_defined_comes_from_it(self) -> None:
+        walker = _walker(FakeLibrary(templates={EARLY_BOX_OF_INT: REDECLARED_BOX}))
+        assert walker.pattern(_cursor(EARLY_BOX_OF_INT)) == "c:@ST>1#T@Box"
 
     def test_an_explicit_specialization_is_its_own_pattern(self) -> None:
         walker = _walker(FakeLibrary(templates={HOLDER_OF_INT: HOLDER}))

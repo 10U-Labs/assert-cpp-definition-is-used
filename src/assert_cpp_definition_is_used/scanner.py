@@ -533,11 +533,10 @@ class Walker:
 
     def _template(self, cursor: Cursor) -> Cursor | None:
         template = self.library.specialized(cursor)
-        if template is None:
-            return None
-        if _kind(cursor) in CLASS_KINDS and cursor.location != template.location:
-            return None
-        return template
+        if template is None or _kind(cursor) not in CLASS_KINDS:
+            return template
+        defined = template.get_definition() or template
+        return defined if cursor.location in (template.location, defined.location) else None
 
     def _file(self, name: str) -> str:
         path = self.caches.paths.get(name)
@@ -686,9 +685,7 @@ class Walker:
         declaration = of.get_canonical().get_declaration()
         if declaration is None or _kind(declaration) not in CLASS_KINDS:
             return None
-        origin = self._origin(declaration)
-        definition = origin.get_definition()
-        return origin if definition is None else definition
+        return self._origin(declaration)
 
     def _link_members(
         self, owner: str, holder: Cursor | None, names: Sequence[str]
