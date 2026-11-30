@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import subprocess
-from test.samples import BROKEN, CLEAN, DEPENDENT, MUTUAL, POOL_RUN, RUN, WIDE
 from typing import TYPE_CHECKING
 
 import pytest
+from test_trees import BROKEN, CLEAN, DEPENDENT, MUTUAL, POOL_RUN, RUN, WIDE
 
 if TYPE_CHECKING:
-    from test.runners import ExitCodeOf, StderrOf, StdoutOf, WriteTree
+    from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf, WriteTree
 
 
 @pytest.mark.e2e

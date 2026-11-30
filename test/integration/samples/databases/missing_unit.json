@@ -1,0 +1,3 @@
+[
+  {"directory": ".", "file": "src/gone.cpp", "arguments": ["c++", "-c", "src/gone.cpp"]}
+]

@@ -8,12 +8,9 @@ import pytest
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-    from test.runners import WriteTree
+    from test_fixture_types import ScanOf, WriteTree
 
     from assert_cpp_definition_is_used.scanner import Scan
-
-    ScanOf = Callable[[dict[str, str], int, tuple[str, ...]], Scan]
 
 
 @pytest.fixture(name="scan_of")

@@ -4,10 +4,10 @@ import argparse
 import os
 from contextlib import suppress
 from dataclasses import replace
-from test.samples import BROKEN, CLEAN, COMMANDS, MUTUAL, RUN
 from typing import TYPE_CHECKING
 
 import pytest
+from test_trees import BROKEN, CLEAN, COMMANDS, MUTUAL, RUN
 
 from assert_cpp_definition_is_used.cli import (
     DEFAULT_ROOT,
@@ -40,7 +40,8 @@ from assert_cpp_definition_is_used.scanner import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from test.runners import RunCli, WriteTree
+
+    from test_fixture_types import RunCli, WriteTree
 
 DEAD = Definition(path="/elsewhere/a.cpp", line=3, column=6, kind="function", name="ping")
 

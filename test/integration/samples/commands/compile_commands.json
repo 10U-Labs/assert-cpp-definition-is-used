@@ -1,0 +1,7 @@
+[
+  {"directory": ".", "file": "src/a.cpp",
+   "command": "c++ -std=c++20 -MD -MF a.d -c src/a.cpp -o a.o"},
+  {"directory": ".", "file": "src/b.cpp",
+   "command": "c++ -std=c++20 -Iinclude -MMD -c src/b.cpp -o b.o"},
+  {"directory": ".", "file": "src/a.cpp", "arguments": ["c++", "-c", "src/a.cpp"]}
+]

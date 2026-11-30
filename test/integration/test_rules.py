@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from test.samples import (
+from typing import TYPE_CHECKING
+
+import pytest
+from test_trees import (
     CALLBACK,
     CONSTANT_TABLE,
     COROUTINE,
@@ -17,14 +20,11 @@ from test.samples import (
     TESTED_RUN,
     VIRTUAL,
 )
-from typing import TYPE_CHECKING
-
-import pytest
 
 from assert_cpp_definition_is_used.cli import EXIT_SUCCESS
 
 if TYPE_CHECKING:
-    from test.runners import ExitCodeOf, StdoutOf
+    from test_fixture_types import ExitCodeOf, StdoutOf
 
 KINDS_FINDINGS = """\
 src/main.cpp:2:25: enumerator geo::Color::Green is reached from no root

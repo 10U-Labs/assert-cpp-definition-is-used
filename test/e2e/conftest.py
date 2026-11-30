@@ -1,14 +1,24 @@
 from __future__ import annotations
 
-from test.runners import build_runner
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
 
 if TYPE_CHECKING:
-    from test.runners import RunCli, RunOver, WriteTree
+    from test_fixture_types import RunCli
 
 
-@pytest.fixture(name="run_over")
-def run_over_fixture(write_tree: WriteTree, run_cli_subprocess: RunCli) -> RunOver:
-    return build_runner(write_tree, run_cli_subprocess)
+@pytest.fixture(name="run_cli")
+def run_cli_fixture() -> RunCli:
+    def runner(args: list[str]) -> tuple[int, str, str]:
+        result = subprocess.run(
+            [sys.executable, "-m", "assert_cpp_definition_is_used", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    return runner

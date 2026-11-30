@@ -3,7 +3,11 @@ from __future__ import annotations
 import os
 import runpy
 import sys
-from test.samples import (
+from typing import TYPE_CHECKING
+
+import pytest
+from clang.cindex import Config
+from test_trees import (
     BROKEN,
     CLEAN,
     COMMANDS,
@@ -19,15 +23,11 @@ from test.samples import (
     WIDE,
     WIDE_RUN,
 )
-from typing import TYPE_CHECKING
-
-import pytest
-from clang.cindex import Config
 
 from assert_cpp_definition_is_used.cli import EXIT_ERROR, EXIT_FINDINGS, EXIT_SUCCESS
 
 if TYPE_CHECKING:
-    from test.runners import ExitCodeOf, RunCli, StderrOf, StdoutOf, WriteTree
+    from test_fixture_types import ExitCodeOf, RunCli, StderrOf, StdoutOf, WriteTree
 
 PING = "src/main.cpp:2:6: function ping is reached from no root\n"
 

@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import os
-from test.samples import (
+from typing import TYPE_CHECKING
+
+import pytest
+from test_trees import (
     BROKEN,
     COMMANDS,
     COROUTINE,
     MALFORMED,
     MISSING_UNIT,
+    NOT_A_LIST,
     ROOTS,
     UNREADABLE,
     WIDE,
 )
-from typing import TYPE_CHECKING
-
-import pytest
 
 from assert_cpp_definition_is_used.scanner import (
     Definition,
@@ -33,8 +34,8 @@ from assert_cpp_definition_is_used.scanner import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from test.runners import WriteTree
-    from test.unit.conftest import ScanOf
+
+    from test_fixture_types import ScanOf, WriteTree
 
 WIDE_DEAD = {
     "Base",
@@ -294,7 +295,7 @@ class TestReadUnits:
             read_units("build", [os.path.realpath(root / "src")], [])
 
     def test_a_database_that_is_not_a_list_is_an_error(self, write_tree: WriteTree) -> None:
-        root = write_tree({"build/compile_commands.json": "7\n"})
+        root = write_tree(NOT_A_LIST)
         with pytest.raises(ScanError, match="malformed entry"):
             read_units("build", [os.path.realpath(root)], [])
 

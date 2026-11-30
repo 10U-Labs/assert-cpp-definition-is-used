@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import io
-import subprocess
-import sys
+import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from test.runners import DATABASE, build_runner, compile_commands
 from typing import TYPE_CHECKING
 
 import pytest
+from test_read_sample import read_sample
+from test_trees import DATABASE
 
 from assert_cpp_definition_is_used.cli import main
 
 if TYPE_CHECKING:
-    from test.runners import ExitCodeOf, RunCli, RunOver, StderrOf, StdoutOf, WriteTree
+    from test_fixture_types import ExitCodeOf, RunCli, RunOver, StderrOf, StdoutOf, WriteTree
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -38,25 +38,26 @@ def run_cli_fixture() -> RunCli:
     return runner
 
 
-@pytest.fixture(name="run_cli_subprocess")
-def run_cli_subprocess_fixture() -> RunCli:
-    def runner(args: list[str]) -> tuple[int, str, str]:
-        result = subprocess.run(
-            [sys.executable, "-m", "assert_cpp_definition_is_used", *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode, result.stdout, result.stderr
-
-    return runner
-
-
 @pytest.fixture(name="write_tree")
-def write_tree_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WriteTree:
+def write_tree_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> WriteTree:
     def builder(files: dict[str, str]) -> Path:
-        written = dict(files)
-        written.setdefault(DATABASE, compile_commands(tmp_path, files))
+        written = {
+            relative: read_sample(request.path.parent, name) for relative, name in files.items()
+        }
+        units = [
+            {
+                "directory": str(tmp_path),
+                "file": relative,
+                "arguments": [
+                    "c++", "-std=c++20", "-Iinclude", "-c", relative, "-o", f"{relative}.o"
+                ],
+            }
+            for relative in sorted(files)
+            if relative.endswith(".cpp")
+        ]
+        written.setdefault(DATABASE, json.dumps(units, indent=2))
         for relative, content in written.items():
             path = tmp_path / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +70,11 @@ def write_tree_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Write
 
 @pytest.fixture(name="run_over")
 def run_over_fixture(write_tree: WriteTree, run_cli: RunCli) -> RunOver:
-    return build_runner(write_tree, run_cli)
+    def runner(files: dict[str, str], args: list[str]) -> tuple[int, str, str]:
+        write_tree(files)
+        return run_cli(args)
+
+    return runner
 
 
 @pytest.fixture(name="stdout_of")
