@@ -20,7 +20,7 @@ from test_doubles import (
 )
 
 from assert_cpp_definition_is_used import cli, scanner
-from assert_cpp_definition_is_used.scanner import Scan
+from assert_cpp_definition_is_used.scanner import Scan, ScanError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         LibclangAnswers,
         Parses,
         ReadingRaises,
+        ScanBreaks,
         ScanFinds,
     )
 
@@ -184,3 +185,15 @@ def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
         return jobs
 
     return finds
+
+
+@pytest.fixture(name="scan_breaks")
+def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
+    def breaks(plan: Plan, message: str) -> None:
+        def scanned(_units: Sequence[Unit], _request: Request, _jobs: int) -> Scan:
+            raise ScanError(message)
+
+        monkeypatch.setattr(cli, "prepare", lambda _args: plan)
+        monkeypatch.setattr(cli, "scan", scanned)
+
+    return breaks

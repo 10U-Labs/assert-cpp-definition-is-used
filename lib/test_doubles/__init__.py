@@ -136,6 +136,11 @@ class FakeCursor:
 TOP = FakeCursor(CursorKind.TRANSLATION_UNIT)
 
 
+class BrokenCursor(FakeCursor):
+    def get_children(self) -> Iterator[FakeCursor]:
+        raise RuntimeError("the walk broke")
+
+
 @dataclass(frozen=True)
 class FakeDiagnostic:
     severity: int

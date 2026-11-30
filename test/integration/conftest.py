@@ -39,3 +39,8 @@ def newer_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
         return original(result, None, (argument,))
 
     monkeypatch.setattr(Cursor, "from_result", staticmethod(from_result))
+
+
+@pytest.fixture(name="unknown_bindings")
+def unknown_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Cursor, "from_result", staticmethod(lambda result: result))

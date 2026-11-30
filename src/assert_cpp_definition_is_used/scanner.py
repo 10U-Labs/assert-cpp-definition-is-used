@@ -474,7 +474,11 @@ class Walker:
             line, column = location.line, location.column
             self.scan.errors.append(f"{where}:{line}:{column}: {diagnostic.spelling}")
         if not failures:
-            self._scope(translation_unit.cursor, None)
+            try:
+                self._scope(translation_unit.cursor, None)
+            except Exception as error:
+                cause = f"{type(error).__name__}: {error}"
+                raise ScanError(f"{display(unit.path)}: cannot walk: {cause}") from error
 
     def targets(self, referenced: Cursor) -> tuple[str, ...]:
         cache = self._key(referenced, referenced.get_usr())

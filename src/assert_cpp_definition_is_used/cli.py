@@ -255,11 +255,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = create_parser().parse_args(argv)
     try:
         plan = prepare(args)
+        if args.verbose:
+            announce(plan)
+        result = scan(plan.units, plan.request, args.jobs)
     except ScanError as error:
         fail([str(error)])
-    if args.verbose:
-        announce(plan)
-    result = scan(plan.units, plan.request, args.jobs)
     problems = [*result.errors, *unnamed_roots(args, result)]
     if problems:
         fail(problems)

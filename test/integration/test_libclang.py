@@ -4,16 +4,19 @@ import os
 from typing import TYPE_CHECKING
 
 import pytest
-from test_trees import BROKEN, COROUTINE, FLAG_ENUM, MISSING_UNIT, ROOTS, WIDE
+from test_trees import BROKEN, CLEAN, COROUTINE, FLAG_ENUM, MISSING_UNIT, ROOTS, RUN, WIDE
 
+from assert_cpp_definition_is_used.cli import EXIT_ERROR
 from assert_cpp_definition_is_used.scanner import ScanError, load
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from test_fixture_types import ScanOf
+    from test_fixture_types import ExitCodeOf, ScanOf, StderrOf
 
     from assert_cpp_definition_is_used.scanner import Scan
+
+IN_PROCESS = ["--jobs", "1", *RUN]
 
 WIDE_DEAD = {
     "Base",
@@ -149,3 +152,11 @@ class TestBindings:
     @pytest.mark.usefixtures("newer_bindings")
     def test_ones_that_pass_from_result_a_cursor_report_the_same(self, scan_of: ScanOf) -> None:
         assert _dead_names(scan_of(WIDE, 1, ())) == WIDE_DEAD
+
+    @pytest.mark.usefixtures("unknown_bindings")
+    def test_ones_it_cannot_call_stop_the_run(self, exit_code_of: ExitCodeOf) -> None:
+        assert exit_code_of(CLEAN, IN_PROCESS) == EXIT_ERROR
+
+    @pytest.mark.usefixtures("unknown_bindings")
+    def test_ones_it_cannot_call_name_the_unit(self, stderr_of: StderrOf) -> None:
+        assert "Error: src/main.cpp: cannot walk: TypeError: " in stderr_of(CLEAN, IN_PROCESS)

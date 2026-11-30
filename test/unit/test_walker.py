@@ -6,6 +6,7 @@ import pytest
 from clang.cindex import CursorKind, Diagnostic, TranslationUnitLoadError, TypeKind
 from test_doubles import (
     SOURCE,
+    BrokenCursor,
     FakeCursor,
     FakeDiagnostic,
     FakeIndex,
@@ -22,6 +23,7 @@ from test_doubles import (
 from assert_cpp_definition_is_used.scanner import (
     Definition,
     Request,
+    ScanError,
     Site,
     Unit,
     Walker,
@@ -49,6 +51,7 @@ UNIT = Unit(path=SOURCE, arguments=())
 DEPENDENT = FakeTypes(type=FakeType(TypeKind.DEPENDENT))
 RANGE_FALLBACKS = {"begin", "end", "operator!=", "operator*", "operator++", "operator=="}
 AWAITED = {"c:@await_ready", "c:@await_resume", "c:@await_suspend"}
+BROKEN_WALK = "^src/main.cpp: cannot walk: RuntimeError: the walk broke$"
 
 PONG = entity(K.FUNCTION_DECL, "pong")
 AREA = entity(K.CXX_METHOD, "area")
@@ -165,6 +168,10 @@ class TestParsing:
     def test_an_error_with_no_file_is_placed_at_the_unit(self) -> None:
         unit = _with_error(Diagnostic.Fatal, FakeLocation(None, 0, 0))
         assert _parsed(unit).errors == ["src/main.cpp:0:0: use of undeclared identifier 'missing'"]
+
+    def test_a_walk_that_breaks_names_the_unit(self) -> None:
+        with pytest.raises(ScanError, match=BROKEN_WALK):
+            _parsed(translation_unit(BrokenCursor(K.NAMESPACE)))
 
     def test_a_warning_is_no_error(self) -> None:
         assert not _parsed(_with_error(Diagnostic.Warning, FakeLocation())).errors

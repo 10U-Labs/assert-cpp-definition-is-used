@@ -73,7 +73,7 @@ standard library, is followed but never reported.
 | --- | --- |
 | 0 | Nothing is dead |
 | 1 | Something is dead |
-| 2 | The build directory or its `compile_commands.json` is missing or unreadable, a unit failed to parse, libclang could not be loaded, or a `--root` or `--roots-declared-in` named nothing |
+| 2 | The build directory or its `compile_commands.json` is missing or unreadable, a unit failed to parse or its syntax tree could not be read, libclang could not be loaded, or a `--root` or `--roots-declared-in` named nothing |
 
 ### Output
 

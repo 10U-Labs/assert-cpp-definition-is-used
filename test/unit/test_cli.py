@@ -40,12 +40,13 @@ from assert_cpp_definition_is_used.scanner import (
 )
 
 if TYPE_CHECKING:
-    from test_fixture_types import DatabaseLists, RunCli, ScanFinds
+    from test_fixture_types import DatabaseLists, RunCli, ScanBreaks, ScanFinds
 
 DEAD = Definition(path="/elsewhere/a.cpp", line=3, column=6, kind="function", name="ping")
 LATER = replace(DEAD, line=9, name="pong")
 FOUND = [Unit(path="/work/src/a.cpp", arguments=())]
 MISSING = ["--build-dir", "build", "absent"]
+BROKEN_WALK = "src/a.cpp: cannot walk: TypeError: boom"
 
 
 def _args(*argv: str) -> argparse.Namespace:
@@ -310,6 +311,14 @@ class TestMain:
     def test_a_scan_error_is_printed(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
         scan_finds(_plan(), Scan(errors=["boom"]))
         assert run_cli(RUN)[2] == "Error: boom\n"
+
+    def test_a_broken_walk_exits_two(self, scan_breaks: ScanBreaks, run_cli: RunCli) -> None:
+        scan_breaks(_plan(), BROKEN_WALK)
+        assert run_cli(RUN)[0] == EXIT_ERROR
+
+    def test_a_broken_walk_is_printed(self, scan_breaks: ScanBreaks, run_cli: RunCli) -> None:
+        scan_breaks(_plan(), BROKEN_WALK)
+        assert run_cli(RUN)[2] == f"Error: {BROKEN_WALK}\n"
 
     def test_a_root_naming_nothing_exits_two(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
         scan_finds(_plan(), Scan())
