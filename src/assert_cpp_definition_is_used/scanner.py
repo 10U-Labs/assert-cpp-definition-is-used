@@ -313,8 +313,10 @@ class Library:
     def specialized(self, cursor: Cursor) -> Cursor | None:
         found = self._specialized(cursor)
         if self._two_arguments:
-            return self._from_result(found, cursor)
-        return self._from_result(found, self._specialized, (cursor,))
+            rest: tuple[object, ...] = (cursor,)
+        else:
+            rest = (self._specialized, (cursor,))
+        return self._from_result(found, *rest)
 
     def operator(self, cursor: Cursor) -> str | None:
         if cursor.kind == K.UNARY_OPERATOR:
