@@ -10,15 +10,13 @@ still pass and the coverage gate over its file stays green, because a
 test that calls a function runs its lines. Nothing in a normal toolchain
 reports it.
 
-[assert-python-definition-is-used] asks a loose question about Python: is
-the definition's name written anywhere else? In C++ that question proves
-nothing. Overloads and members such as `size` or `get` are everywhere,
-and two dead functions that call each other both pass. C++ names can be
-tied to definitions, because the compiler knows which definition each name
-refers to, so this tool asks the stricter question: can the definition be
-reached from where the program starts?
-
-[assert-python-definition-is-used]: https://github.com/10U-Labs/assert-python-definition-is-used
+A loose check asks whether the definition's name is written anywhere
+else. In C++ that question proves nothing. Overloads and members such as
+`size` or `get` are everywhere, and two dead functions that call each
+other both pass. C++ names can be tied to definitions, because the
+compiler knows which definition each name refers to, so this tool asks
+the stricter question: can the definition be reached from where the
+program starts?
 
 ## Installation
 
