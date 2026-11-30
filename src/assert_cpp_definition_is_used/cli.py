@@ -6,12 +6,12 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
 
-from .scanner import Request, ScanError, display, load, read_units, scan
+from .scanner import HEARTBEAT, Progress, Request, ScanError, display, load, read_units, scan
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .scanner import Definition, Scan, Unit
+    from .scanner import Definition, Outcome, Scan, Site, Unit
 
 EXIT_SUCCESS = 0
 EXIT_FINDINGS = 1
@@ -130,8 +130,10 @@ def create_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help=(
-            "Show the translation units parsed, each place a dependent name falls back "
-            "to every entity of that name, the findings and a summary."
+            "Show each step as it happens: each translation unit as it starts and "
+            "finishes, each error and each place a dependent name falls back to every "
+            "entity of that name as it is found, each unit still being parsed every "
+            f"{HEARTBEAT:.0f} seconds, then the findings and a summary."
         ),
     )
 
@@ -206,37 +208,95 @@ def describe(definition: Definition) -> str:
     return f"{where}: {definition.kind} {definition.name} is reached from no root"
 
 
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def complain(label: str, text: str) -> None:
+    print(f"{label}: {text}", file=sys.stderr, flush=True)
+
+
+def duration(seconds: float) -> str:
+    return f"{seconds:.1f}s"
+
+
+def fallback(site: Site) -> str:
+    where = f"{display(site.path)}:{site.line}:{site.column}"
+    return f"falling back to every entity named {site.name}: {where}"
+
+
 def fail(problems: Sequence[str]) -> NoReturn:
     for problem in problems:
-        print(f"Error: {problem}", file=sys.stderr)
+        complain("Error", problem)
     sys.exit(EXIT_ERROR)
 
 
-def announce(plan: Plan) -> None:
+class Loud(Progress):
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.warned: set[Site] = set()
+
+    def _which(self, number: int, unit: Unit) -> str:
+        return f"[{number}/{self.total}]: {display(unit.path)}"
+
+    def started(self, number: int, unit: Unit) -> None:
+        say(f"Parsing {self._which(number, unit)}")
+
+    def finished(self, number: int, unit: Unit, outcome: Outcome) -> None:
+        part = outcome.scan
+        took = duration(outcome.parsing + outcome.walking)
+        if part.errors:
+            say(f"Failed {self._which(number, unit)} in {took} with {len(part.errors)} error(s)")
+        else:
+            steps = f"parse {duration(outcome.parsing)}, walk {duration(outcome.walking)}"
+            say(f"Parsed {self._which(number, unit)} in {took} ({steps})")
+        for error in part.errors:
+            complain("Error", error)
+        fresh = part.sites - self.warned
+        for site in sorted(fresh, key=lambda s: (s.path, s.line, s.column, s.name)):
+            complain("Warning", fallback(site))
+        self.warned.update(fresh)
+
+    def waiting(self, number: int, unit: Unit, seconds: float) -> None:
+        say(f"Still parsing {self._which(number, unit)} after {duration(seconds)}")
+
+
+def announce(plan: Plan, jobs: int) -> None:
     request = plan.request
-    print(f"Reading {len(plan.units)} translation unit(s) from {plan.database}.")
-    print(f"Checking definitions under: {', '.join(display(t) for t in request.trees)}")
-    print(f"Roots: {', '.join(request.root_names)}")
+    say(f"Reading {len(plan.units)} translation unit(s) from {plan.database}.")
+    say(f"Checking definitions under: {', '.join(display(t) for t in request.trees)}")
+    say(f"Roots: {', '.join(request.root_names)}")
     for header in request.root_headers:
-        print(f"Roots declared in: {display(header)}")
+        say(f"Roots declared in: {display(header)}")
     if request.exclude:
-        print(f"Excluding patterns: {', '.join(request.exclude)}")
-    print()
-    for unit in plan.units:
-        print(f"Parsing: {display(unit.path)}")
+        say(f"Excluding patterns: {', '.join(request.exclude)}")
+    say(f"Libclang: {request.libclang}")
+    say(f"Jobs: {min(jobs, len(plan.units))}")
+    say()
+
+
+def listen(args: argparse.Namespace, plan: Plan) -> Progress:
+    if not args.verbose:
+        return Progress()
+    announce(plan, args.jobs)
+    return Loud(len(plan.units))
+
+
+def tally(plan: Plan, problems: Sequence[str]) -> None:
+    say()
+    say(f"Translation units parsed: {len(plan.units)}")
+    say(f"Errors: {len(problems)}")
 
 
 def summarize(plan: Plan, result: Scan, findings: Sequence[Definition]) -> None:
-    for site in sorted(result.sites, key=lambda s: (s.path, s.line, s.column, s.name)):
-        where = f"{display(site.path)}:{site.line}:{site.column}"
-        print(f"Falling back to every entity named {site.name}: {where}")
-    print()
-    print(f"Translation units parsed: {len(plan.units)}")
-    print(f"Definitions checked: {len(result.definitions)}")
-    print(f"Roots: {len(result.roots.keys())}")
-    print(f"Findings: {len(findings)}")
+    say()
+    say(f"Translation units parsed: {len(plan.units)}")
+    say(f"Definitions checked: {len(result.definitions)}")
+    say(f"Roots: {len(result.roots.keys())}")
+    say(f"Warnings: {len(result.sites)}")
+    say(f"Findings: {len(findings)}")
     for finding in findings:
-        print(f"  Dead: {describe(finding)}")
+        say(f"  Dead: {describe(finding)}")
 
 
 def report(
@@ -245,24 +305,27 @@ def report(
     if args.verbose:
         summarize(plan, result, findings)
     elif args.count:
-        print(len(findings))
+        say(str(len(findings)))
     elif not args.quiet:
         for finding in findings:
-            print(describe(finding))
+            say(describe(finding))
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = create_parser().parse_args(argv)
     try:
         plan = prepare(args)
-        if args.verbose:
-            announce(plan)
-        result = scan(plan.units, plan.request, args.jobs)
+        result = scan(plan.units, plan.request, args.jobs, listen(args, plan))
     except ScanError as error:
         fail([str(error)])
     problems = [*result.errors, *unnamed_roots(args, result)]
     if problems:
+        if args.verbose:
+            tally(plan, problems)
         fail(problems)
+    if args.verbose:
+        say()
+        say("Following references from the roots.")
     findings = result.dead()
     if args.fail_fast:
         findings = findings[:1]

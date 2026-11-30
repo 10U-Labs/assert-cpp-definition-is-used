@@ -35,6 +35,13 @@ class TestTheCommandAsAStep:
     def test_parallel_parsing_counts_the_wide_program(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(WIDE, ["--count", *POOL_RUN]) == "13\n"
 
+    def test_verbose_names_each_unit_a_pool_parses(self, stdout_of: StdoutOf) -> None:
+        assert stdout_of(WIDE, ["--verbose", *POOL_RUN]).count("Parsed [") == 2
+
+    def test_verbose_warns_of_a_fallback_a_pool_finds(self, stderr_of: StderrOf) -> None:
+        complained = stderr_of(WIDE, ["--verbose", *POOL_RUN])
+        assert "Warning: falling back to every entity named begin: src/main.cpp:117:3" in complained
+
     @pytest.mark.usefixtures("standard_headers")
     def test_a_program_using_the_standard_library_is_checked(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(STANDARD, RUN) == STANDARD_FINDINGS

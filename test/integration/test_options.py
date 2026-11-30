@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from test_fixture_types import ExitCodeOf, RunCli, StderrOf, StdoutOf, WriteTree
 
 PING = "src/main.cpp:2:6: function ping is reached from no root\n"
+BEGIN_FALLBACK = "every entity named begin: src/main.cpp:117:3"
 
 
 @pytest.mark.integration
@@ -61,12 +62,20 @@ class TestOutputSwitches:
     def test_warn_only_still_reports(self, stdout_of: StdoutOf) -> None:
         assert PING in stdout_of(MUTUAL, ["--warn-only", *RUN])
 
-    def test_verbose_names_the_translation_units(self, stdout_of: StdoutOf) -> None:
-        assert "Parsing: src/main.cpp\n" in stdout_of(MUTUAL, ["--verbose", *RUN])
+    def test_verbose_names_each_unit_as_it_starts(self, stdout_of: StdoutOf) -> None:
+        assert "Parsing [1/1]: src/main.cpp\n" in stdout_of(MUTUAL, ["--verbose", *RUN])
+
+    def test_verbose_names_each_unit_as_it_finishes(self, stdout_of: StdoutOf) -> None:
+        assert "Parsed [1/1]: src/main.cpp in " in stdout_of(MUTUAL, ["--verbose", *RUN])
+
+    @pytest.mark.usefixtures("quick_heartbeat")
+    def test_verbose_names_a_unit_still_being_parsed(self, stdout_of: StdoutOf) -> None:
+        printed = stdout_of(MUTUAL, ["--verbose", *RUN])
+        assert "Still parsing [1/1]: src/main.cpp after " in printed
 
     def test_verbose_summarizes(self, stdout_of: StdoutOf) -> None:
         printed = stdout_of(MUTUAL, ["--verbose", *RUN])
-        assert "Definitions checked: 3\nRoots: 1\nFindings: 2\n" in printed
+        assert "Definitions checked: 3\nRoots: 1\nWarnings: 0\nFindings: 2\n" in printed
 
     def test_verbose_names_the_root_headers(self, stdout_of: StdoutOf) -> None:
         printed = stdout_of(ROOTS, ["--verbose", *DECLARED_RUN])
@@ -145,9 +154,9 @@ class TestWideProgram:
     def test_keeps_the_iterator_a_range_for_uses(self, stdout_of: StdoutOf) -> None:
         assert "Iter::" not in stdout_of(WIDE, WIDE_RUN)
 
-    def test_verbose_names_a_fallback_for_a_dependent_range(self, stdout_of: StdoutOf) -> None:
-        printed = stdout_of(WIDE, ["--verbose", *WIDE_RUN])
-        assert "every entity named begin: src/main.cpp:117:3" in printed
+    def test_verbose_warns_of_a_fallback_for_a_dependent_range(self, stderr_of: StderrOf) -> None:
+        complained = stderr_of(WIDE, ["--verbose", *WIDE_RUN])
+        assert f"Warning: falling back to {BEGIN_FALLBACK}\n" in complained
 
 
 @pytest.mark.integration
@@ -171,6 +180,18 @@ class TestErrors:
         assert stderr_of(BROKEN, RUN) == (
             "Error: src/main.cpp:1:21: use of undeclared identifier 'missing'\n"
         )
+
+    def test_verbose_names_the_unit_that_failed(self, stdout_of: StdoutOf) -> None:
+        assert "Failed [1/1]: src/main.cpp in " in stdout_of(BROKEN, ["--verbose", *RUN])
+
+    def test_verbose_counts_the_errors(self, stdout_of: StdoutOf) -> None:
+        assert "\nErrors: 1\n" in stdout_of(BROKEN, ["--verbose", *RUN])
+
+    def test_verbose_names_a_parse_error_as_it_comes_and_at_the_end(
+        self, stderr_of: StderrOf
+    ) -> None:
+        complained = stderr_of(BROKEN, ["--verbose", *RUN])
+        assert complained.count("main.cpp:1:21: use of undeclared identifier 'missing'\n") == 2
 
     def test_a_missing_source_file_exits_two(self, exit_code_of: ExitCodeOf) -> None:
         assert exit_code_of(MISSING_UNIT, RUN) == EXIT_ERROR

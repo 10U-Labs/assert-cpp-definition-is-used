@@ -63,7 +63,7 @@ standard library, is followed but never reported.
 | `--exclude PATTERNS` | Comma-separated globs. A matching source is not parsed, and a definition in a matching file is not reported. |
 | `--quiet` | Print nothing; report through the exit code. |
 | `--count` | Print only how many definitions are dead. |
-| `--verbose` | Print each unit parsed, each fallback on a dependent name, and a summary. |
+| `--verbose` | Print each step as it happens, then a summary. See [Verbose output](#verbose-output). |
 | `--fail-fast` | Report only the first dead definition. |
 | `--warn-only` | Always exit 0. |
 
@@ -84,6 +84,43 @@ line:
 src/main.cpp:3:6: function pong is reached from no root
 src/shapes.h:12:21: member function Square::size is reached from no root
 ```
+
+### Verbose output
+
+`--verbose` prints each step of the run as it happens and flushes each
+line as soon as it is written, so a CI log shows the run while it goes:
+
+```text
+Reading 2 translation unit(s) from build/compile_commands.json.
+Checking definitions under: src
+Roots: main
+Libclang: /usr/lib/llvm-18/lib/libclang.so.1
+Jobs: 2
+
+Parsing [1/2]: src/main.cpp
+Parsing [2/2]: src/shapes.cpp
+Parsed [2/2]: src/shapes.cpp in 0.9s (parse 0.7s, walk 0.2s)
+Still parsing [1/2]: src/main.cpp after 30.0s
+Parsed [1/2]: src/main.cpp in 41.3s (parse 38.9s, walk 2.4s)
+Warning: falling back to every entity named start: src/launch.h:3:46
+
+Following references from the roots.
+
+Translation units parsed: 2
+Definitions checked: 41
+Roots: 1
+Warnings: 1
+Findings: 2
+  Dead: src/main.cpp:3:6: function pong is reached from no root
+  Dead: src/shapes.h:12:21: member function Square::size is reached from no root
+```
+
+Each unit is named when its parse starts and again when it is parsed
+and walked, with the time each took. While no unit finishes, every unit
+still being parsed is named again every 30 seconds. A unit that fails is
+named as `Failed`, and its errors are printed right away and again in
+the list at the end, after the count of errors. Errors and warnings go
+to standard error, and everything else goes to standard output.
 
 ## Parsing with the build's clang
 
@@ -191,11 +228,11 @@ A range `for` over a dependent range does the same for `begin`, `end` and
 the iterator operators.
 
 Only this fallback makes the result a lower bound rather than an exact
-answer, and `--verbose` names each place it happens inside the checked
-trees:
+answer, and `--verbose` warns of each place it happens inside the checked
+trees, once, as soon as the unit that holds it is walked:
 
 ```text
-Falling back to every entity named start: src/launch.h:3:46
+Warning: falling back to every entity named start: src/launch.h:3:46
 ```
 
 ## GitHub Actions

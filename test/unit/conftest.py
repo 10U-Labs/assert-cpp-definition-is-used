@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import os
 import posixpath
+from concurrent.futures import wait
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -20,10 +21,11 @@ from test_doubles import (
 )
 
 from assert_cpp_definition_is_used import cli, scanner
-from assert_cpp_definition_is_used.scanner import Scan, ScanError
+from assert_cpp_definition_is_used.scanner import Outcome, Scan, ScanError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from concurrent.futures import Future
 
     from test_doubles import FakeTranslationUnit
     from test_fixture_types import (
@@ -37,7 +39,7 @@ if TYPE_CHECKING:
     )
 
     from assert_cpp_definition_is_used.cli import Plan
-    from assert_cpp_definition_is_used.scanner import Request, Unit
+    from assert_cpp_definition_is_used.scanner import Progress, Request, Unit
 
 
 @pytest.fixture(name="virtual_filesystem", autouse=True)
@@ -143,16 +145,36 @@ def parses_fixture(monkeypatch: pytest.MonkeyPatch) -> Parses:
 def pools_fixture(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
     created: list[FakePool] = []
 
-    def pool(**options: Any) -> FakePool:
-        created.append(FakePool(**options))
-        return created[-1]
+    def opener(kind: str) -> Callable[..., FakePool]:
+        def pool(**options: Any) -> FakePool:
+            created.append(FakePool(kind, **options))
+            return created[-1]
 
-    def scanned(units: Sequence[Unit], _request: Request) -> Scan:
-        return Scan(errors=[unit.path for unit in units])
+        return pool
 
-    monkeypatch.setattr(scanner, "ProcessPoolExecutor", pool)
-    monkeypatch.setattr(scanner, "scan_units", scanned)
+    def scanned(unit: Unit) -> Outcome:
+        if "broken" in unit.path:
+            raise ScanError(f"{unit.path}: cannot walk")
+        return Outcome(Scan(errors=[unit.path]))
+
+    monkeypatch.setattr(scanner, "ProcessPoolExecutor", opener("process"))
+    monkeypatch.setattr(scanner, "ThreadPoolExecutor", opener("thread"))
+    monkeypatch.setattr(scanner, "start_worker", lambda _request: None)
+    monkeypatch.setattr(scanner, "scan_in_worker", scanned)
     return created
+
+
+@pytest.fixture(name="stalls")
+def stalls_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    stalled_once: list[bool] = []
+
+    def stalled(futures: Iterable[Future[Outcome]], **options: Any) -> tuple[set[Any], set[Any]]:
+        if not stalled_once:
+            stalled_once.append(True)
+            return set(), set(futures)
+        return wait(futures, **options)
+
+    monkeypatch.setattr(scanner, "wait", stalled)
 
 
 @pytest.fixture(name="database_lists")
@@ -176,8 +198,13 @@ def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
     def finds(plan: Plan, result: Scan) -> list[int]:
         jobs: list[int] = []
 
-        def scanned(_units: Sequence[Unit], _request: Request, count: int) -> Scan:
+        def scanned(
+            units: Sequence[Unit], _request: Request, count: int, progress: Progress
+        ) -> Scan:
             jobs.append(count)
+            for number, unit in enumerate(units, 1):
+                progress.started(number, unit)
+                progress.finished(number, unit, Outcome(result, 1.0))
             return result
 
         monkeypatch.setattr(cli, "prepare", lambda _args: plan)
@@ -190,7 +217,9 @@ def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
 @pytest.fixture(name="scan_breaks")
 def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
     def breaks(plan: Plan, message: str) -> None:
-        def scanned(_units: Sequence[Unit], _request: Request, _jobs: int) -> Scan:
+        def scanned(
+            _units: Sequence[Unit], _request: Request, _jobs: int, _progress: Progress
+        ) -> Scan:
             raise ScanError(message)
 
         monkeypatch.setattr(cli, "prepare", lambda _args: plan)

@@ -10,6 +10,7 @@ from test_doubles import (
     TOO_OLD,
     FakeCursor,
     FakeLocation,
+    Recorder,
     entity,
     translation_unit,
 )
@@ -30,7 +31,8 @@ from assert_cpp_definition_is_used.scanner import (
     load,
     read_units,
     scan,
-    scan_units,
+    scan_in_worker,
+    start_worker,
     unresolved_name,
     within,
 )
@@ -64,7 +66,15 @@ REQUEST = Request(
     root_headers=(),
     exclude=("*.pb.cc",),
 )
-UNITS =[Unit(f"/work/src/{name}.cpp", ()) for name in ("a", "b", "c")]
+UNITS = [Unit(f"/work/src/{name}.cpp", ()) for name in ("a", "b", "c")]
+HEARD_IN_TURN = [
+    ("started", 1),
+    ("started", 2),
+    ("finished", 1),
+    ("started", 3),
+    ("finished", 2),
+    ("finished", 3),
+]
 
 
 def _definition(path: str, line: int, name: str = "widget") -> Definition:
@@ -380,20 +390,23 @@ class TestLibrary:
 
 
 @pytest.mark.unit
-class TestScanUnits:
-    def test_walks_every_unit(self, parses: Parses) -> None:
-        parses(
-            {
-                UNITS[0].path: translation_unit(entity(CursorKind.FUNCTION_DECL, "ping")),
-                UNITS[1].path: translation_unit(entity(CursorKind.FUNCTION_DECL, "pong")),
-            }
-        )
-        assert set(scan_units(UNITS[:2], REQUEST).graph.names) == {"ping", "pong"}
+class TestWorker:
+    def test_walks_the_unit_it_is_handed(self, parses: Parses) -> None:
+        parses({UNITS[0].path: translation_unit(entity(CursorKind.FUNCTION_DECL, "ping"))})
+        start_worker(REQUEST)
+        assert set(scan_in_worker(UNITS[0]).scan.graph.names) == {"ping"}
 
-    def test_collects_what_each_unit_fails_on(self, parses: Parses) -> None:
-        broken = TranslationUnitLoadError("Error parsing translation unit.")
-        parses({UNITS[0].path: translation_unit(), UNITS[1].path: broken})
-        assert scan_units(UNITS[:2], REQUEST).errors == [
+    def test_walks_an_entity_once_across_its_units(self, parses: Parses) -> None:
+        ping = entity(CursorKind.FUNCTION_DECL, "ping")
+        parses({unit.path: translation_unit(ping) for unit in UNITS[:2]})
+        start_worker(REQUEST)
+        scan_in_worker(UNITS[0])
+        assert not scan_in_worker(UNITS[1]).scan.graph.names
+
+    def test_collects_what_a_unit_fails_on(self, parses: Parses) -> None:
+        parses({UNITS[1].path: TranslationUnitLoadError("Error parsing translation unit.")})
+        start_worker(REQUEST)
+        assert scan_in_worker(UNITS[1]).scan.errors == [
             "src/b.cpp: cannot parse: Error parsing translation unit."
         ]
 
@@ -401,7 +414,8 @@ class TestScanUnits:
         where = FakeLocation("/work/src/a.cpp", 4, 6)
         ping = entity(CursorKind.FUNCTION_DECL, "ping", at=where, definition=True)
         parses({UNITS[0].path: translation_unit(ping)})
-        assert scan_units(UNITS[:1], REQUEST).definitions["c:@ping"] == Definition(
+        start_worker(REQUEST)
+        assert scan_in_worker(UNITS[0]).scan.definitions["c:@ping"] == Definition(
             path="/work/src/a.cpp", line=4, column=6, kind="function", name="ping"
         )
 
@@ -409,15 +423,15 @@ class TestScanUnits:
 @pytest.mark.unit
 @pytest.mark.usefixtures("pools")
 class TestScanPool:
-    def test_one_job_scans_in_this_process(self, pools: list[FakePool]) -> None:
+    def test_one_job_scans_on_a_thread_of_this_process(self, pools: list[FakePool]) -> None:
         scan(UNITS, REQUEST, 1)
-        assert not pools
+        assert pools[0].kind == "thread"
 
-    def test_one_job_scans_every_unit(self) -> None:
+    def test_one_job_scans_every_unit_in_turn(self) -> None:
         assert scan(UNITS, REQUEST, 1).errors == _paths(UNITS)
 
-    def test_two_jobs_deal_the_units_out(self) -> None:
-        assert scan(UNITS, REQUEST, 2).errors == _paths([UNITS[0], UNITS[2], UNITS[1]])
+    def test_two_jobs_merge_the_units_in_their_order(self) -> None:
+        assert scan(UNITS, REQUEST, 2).errors == _paths(UNITS)
 
     def test_two_jobs_start_two_workers(self, pools: list[FakePool]) -> None:
         scan(UNITS, REQUEST, 2)
@@ -427,6 +441,38 @@ class TestScanPool:
         scan(UNITS, REQUEST, 2)
         assert pools[0].mp_context.get_start_method() == "spawn"
 
-    def test_more_jobs_than_units_scan_in_this_process(self, pools: list[FakePool]) -> None:
+    def test_each_worker_starts_from_the_request(self, pools: list[FakePool]) -> None:
+        scan(UNITS, REQUEST, 2)
+        assert pools[0].initargs == (REQUEST,)
+
+    def test_more_jobs_than_units_scan_on_a_thread(self, pools: list[FakePool]) -> None:
         scan(UNITS[:1], REQUEST, 4)
-        assert not pools
+        assert pools[0].kind == "thread"
+
+    def test_a_walk_that_breaks_stops_the_scan(self) -> None:
+        with pytest.raises(ScanError, match="broken.cpp: cannot walk"):
+            scan([Unit("/work/src/broken.cpp", ())], REQUEST, 1)
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pools")
+class TestScanProgress:
+    def test_hears_each_unit_start_and_finish_in_turn(self) -> None:
+        progress = Recorder()
+        scan(UNITS, REQUEST, 2, progress)
+        assert progress.heard == HEARD_IN_TURN
+
+    def test_hears_no_more_units_at_once_than_jobs(self) -> None:
+        progress = Recorder()
+        scan(UNITS, REQUEST, 1, progress)
+        assert progress.heard[:3] == [("started", 1), ("finished", 1), ("started", 2)]
+
+    @pytest.mark.usefixtures("stalls")
+    def test_hears_each_running_unit_when_none_finishes_in_time(self) -> None:
+        progress = Recorder()
+        scan(UNITS, REQUEST, 2, progress)
+        assert progress.heard[2:4] == [("waiting", 1), ("waiting", 2)]
+
+    @pytest.mark.usefixtures("stalls")
+    def test_a_stall_no_one_hears_changes_nothing(self) -> None:
+        assert scan(UNITS, REQUEST, 2).errors == _paths(UNITS)

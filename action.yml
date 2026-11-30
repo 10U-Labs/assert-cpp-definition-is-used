@@ -39,7 +39,7 @@ inputs:
     required: true
   verbose:
     default: "false"
-    description: Show units parsed, fallbacks, findings and a summary
+    description: Show each step as it happens, then findings and a summary
     required: false
   warn-only:
     default: "false"

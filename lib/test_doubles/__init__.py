@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from clang.cindex import CursorKind, TypeKind
 
+from assert_cpp_definition_is_used.scanner import Progress, ScanError
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
+
+    from assert_cpp_definition_is_used.scanner import Outcome, Unit
 
 WORK = "/work"
 SOURCE = "/work/src/main.cpp"
@@ -192,17 +197,40 @@ class FakeConfig:
 
 @dataclass
 class FakePool:
+    kind: str
     max_workers: int
-    mp_context: Any
+    initializer: Callable[..., object]
+    initargs: tuple[Any, ...]
+    mp_context: Any = None
 
     def __enter__(self) -> FakePool:
+        self.initializer(*self.initargs)
         return self
 
     def __exit__(self, *_details: object) -> None:
         pass
 
-    def map(self, function: Callable[..., Any], *iterables: Iterable[Any]) -> list[Any]:
-        return list(map(function, *iterables))
+    def submit(self, function: Callable[..., Any], *arguments: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        try:
+            future.set_result(function(*arguments))
+        except ScanError as error:
+            future.set_exception(error)
+        return future
+
+
+@dataclass
+class Recorder(Progress):
+    heard: list[tuple[str, int]] = field(default_factory=list)
+
+    def started(self, number: int, unit: Unit) -> None:
+        self.heard.append(("started", number))
+
+    def finished(self, number: int, unit: Unit, outcome: Outcome) -> None:
+        self.heard.append(("finished", number))
+
+    def waiting(self, number: int, unit: Unit, seconds: float) -> None:
+        self.heard.append(("waiting", number))
 
 
 def open_library(path: str) -> None:

@@ -125,6 +125,10 @@ class TestScanOfWideSample:
     def test_a_pool_reports_what_one_process_does(self, scan_of: ScanOf) -> None:
         assert _dead_names(scan_of(WIDE, 2, ())) == WIDE_DEAD
 
+    @pytest.mark.usefixtures("quick_heartbeat")
+    def test_waiting_on_a_slow_unit_changes_nothing(self, scan_of: ScanOf) -> None:
+        assert _dead_names(scan_of(WIDE, 1, ())) == WIDE_DEAD
+
 
 @pytest.mark.integration
 class TestScanOfOtherSamples:

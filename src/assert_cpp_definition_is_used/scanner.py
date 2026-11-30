@@ -6,10 +6,11 @@ import inspect
 import json
 import os
 import shlex
-from concurrent.futures import ProcessPoolExecutor
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from itertools import repeat
 from multiprocessing import get_context
+from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Any
 
 from clang.cindex import (
@@ -26,6 +27,7 @@ from clang.cindex import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
+    from concurrent.futures import Executor, Future
 
 K = CursorKind
 
@@ -175,6 +177,7 @@ ANGLES = {"<": 1, ">": -1, ">>": -2}
 OUTPUT_FLAGS = frozenset({"-MF", "-MQ", "-MT", "-o"})
 DROPPED_FLAGS = frozenset({"-MD", "-MMD", "-c"})
 GLOBAL_PREFIX = "c:@"
+HEARTBEAT = 30.0
 
 
 class ScanError(Exception):
@@ -286,6 +289,24 @@ class Scan:
         reached = self.graph.reach(self.roots.keys())
         found = (d for key, d in self.definitions.items() if key not in reached)
         return sorted(found, key=lambda d: (d.path, d.line, d.column, d.name))
+
+
+@dataclass(frozen=True)
+class Outcome:
+    scan: Scan
+    parsing: float = 0.0
+    walking: float = 0.0
+
+
+class Progress:
+    def started(self, number: int, unit: Unit) -> None:
+        pass
+
+    def finished(self, number: int, unit: Unit, outcome: Outcome) -> None:
+        pass
+
+    def waiting(self, number: int, unit: Unit, seconds: float) -> None:
+        pass
 
 
 def _kind(cursor: Cursor) -> CursorKind | None:
@@ -460,12 +481,15 @@ class Walker:
         self.caches = Caches()
         self.leaves = frozenset(name.rsplit("::", 1)[-1] for name in request.root_names)
 
-    def scan_unit(self, index: Index, unit: Unit) -> None:
+    def scan_unit(self, index: Index, unit: Unit) -> Outcome:
+        self.scan = Scan()
+        began = perf_counter()
         try:
             translation_unit = index.parse(unit.path, args=list(unit.arguments))
         except TranslationUnitLoadError as error:
             self.scan.errors.append(f"{display(unit.path)}: cannot parse: {error}")
-            return
+            return Outcome(self.scan, perf_counter() - began)
+        parsed = perf_counter()
         failures = [d for d in translation_unit.diagnostics if d.severity >= Diagnostic.Error]
         for diagnostic in failures:
             location = diagnostic.location
@@ -479,6 +503,7 @@ class Walker:
             except Exception as error:
                 cause = f"{type(error).__name__}: {error}"
                 raise ScanError(f"{display(unit.path)}: cannot walk: {cause}") from error
+        return Outcome(self.scan, parsed - began, perf_counter() - parsed)
 
     def targets(self, referenced: Cursor) -> tuple[str, ...]:
         cache = self._key(referenced, referenced.get_usr())
@@ -729,20 +754,69 @@ def _members(holder: Cursor, names: Sequence[str]) -> list[Cursor]:
     ]
 
 
-def scan_units(units: Sequence[Unit], request: Request) -> Scan:
-    walker = Walker(request, Library(load(request.libclang)))
-    index = Index.create()
-    for unit in units:
-        walker.scan_unit(index, unit)
-    return walker.scan
+_WORKER: dict[str, tuple[Walker, Index]] = {}
 
 
-def scan(units: Sequence[Unit], request: Request, jobs: int) -> Scan:
-    chunks = [list(units[start::jobs]) for start in range(min(jobs, len(units)))]
-    if len(chunks) < 2:
-        return scan_units(units, request)
+def start_worker(request: Request) -> None:
+    _WORKER["walker"] = (Walker(request, Library(load(request.libclang))), Index.create())
+
+
+def scan_in_worker(unit: Unit) -> Outcome:
+    walker, index = _WORKER["walker"]
+    return walker.scan_unit(index, unit)
+
+
+def _still_running(running: Iterable[tuple[int, Unit, float]], progress: Progress) -> None:
+    now = monotonic()
+    for number, unit, began in running:
+        progress.waiting(number, unit, now - began)
+
+
+def _merged(outcomes: dict[int, Outcome]) -> Scan:
     total = Scan()
-    with ProcessPoolExecutor(max_workers=len(chunks), mp_context=get_context("spawn")) as pool:
-        for part in pool.map(scan_units, chunks, repeat(request)):
-            total.merge(part)
+    for number in sorted(outcomes):
+        total.merge(outcomes[number].scan)
     return total
+
+
+def _drive(pool: Executor, units: Sequence[Unit], workers: int, progress: Progress) -> Scan:
+    queued = deque(enumerate(units, 1))
+    running: dict[Future[Outcome], tuple[int, Unit, float]] = {}
+    outcomes: dict[int, Outcome] = {}
+
+    def submit() -> None:
+        number, unit = queued.popleft()
+        progress.started(number, unit)
+        running[pool.submit(scan_in_worker, unit)] = (number, unit, monotonic())
+
+    for _ in range(workers):
+        submit()
+    while running:
+        done = wait(running, timeout=HEARTBEAT, return_when=FIRST_COMPLETED)[0]
+        if not done:
+            _still_running(running.values(), progress)
+        for future in sorted(done, key=lambda finished: running[finished][0]):
+            number, unit = running.pop(future)[:2]
+            outcomes[number] = future.result()
+            progress.finished(number, unit, outcomes[number])
+            if queued:
+                submit()
+    return _merged(outcomes)
+
+
+def scan(
+    units: Sequence[Unit], request: Request, jobs: int, progress: Progress | None = None
+) -> Scan:
+    workers = min(jobs, len(units))
+    pool: Executor
+    if workers < 2:
+        pool = ThreadPoolExecutor(max_workers=1, initializer=start_worker, initargs=(request,))
+    else:
+        pool = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=get_context("spawn"),
+            initializer=start_worker,
+            initargs=(request,),
+        )
+    with pool:
+        return _drive(pool, units, workers, progress or Progress())

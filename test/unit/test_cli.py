@@ -15,22 +15,26 @@ from assert_cpp_definition_is_used.cli import (
     EXIT_ERROR,
     EXIT_FINDINGS,
     EXIT_SUCCESS,
+    Loud,
     Plan,
     announce,
     create_parser,
     describe,
     existing,
     fail,
+    listen,
     parse_patterns,
     positive,
     prepare,
     report,
     root_names,
     summarize,
+    tally,
     unnamed_roots,
 )
 from assert_cpp_definition_is_used.scanner import (
     Definition,
+    Outcome,
     Request,
     Roots,
     Scan,
@@ -47,6 +51,9 @@ LATER = replace(DEAD, line=9, name="pong")
 FOUND = [Unit(path="/work/src/a.cpp", arguments=())]
 MISSING = ["--build-dir", "build", "absent"]
 BROKEN_WALK = "src/a.cpp: cannot walk: TypeError: boom"
+UNIT = Unit(path="/elsewhere/src/a.cpp", arguments=())
+START = Site("/elsewhere/src/a.cpp", 4, 2, "start")
+WARNED = "Warning: falling back to every entity named start: /elsewhere/src/a.cpp:4:2\n"
 
 
 def _args(*argv: str) -> argparse.Namespace:
@@ -63,12 +70,21 @@ REQUEST = Request(
 
 
 def _plan(request: Request = REQUEST) -> Plan:
-    units = [Unit(path="/elsewhere/src/a.cpp", arguments=())]
-    return Plan(units=units, request=request, database="build/db.json")
+    return Plan(units=[UNIT], request=request, database="build/db.json")
 
 
 def _printed(capsys: pytest.CaptureFixture[str]) -> str:
     return capsys.readouterr().out
+
+
+def _complained(capsys: pytest.CaptureFixture[str]) -> str:
+    return capsys.readouterr().err
+
+
+def _finished(*outcomes: Outcome) -> None:
+    loud = Loud(1)
+    for outcome in outcomes:
+        loud.finished(1, UNIT, outcome)
 
 
 def _dead(*definitions: Definition) -> Scan:
@@ -232,25 +248,40 @@ class TestOutput:
         assert capsys.readouterr().err == "Error: first\nError: second\n"
 
     def test_announce_names_the_database(self, capsys: pytest.CaptureFixture[str]) -> None:
-        announce(_plan())
+        announce(_plan(), 1)
         assert "from build/db.json." in _printed(capsys)
 
     def test_announce_names_each_root_header(self, capsys: pytest.CaptureFixture[str]) -> None:
-        announce(_plan(replace(REQUEST, root_headers=("/elsewhere/api.h",))))
+        announce(_plan(replace(REQUEST, root_headers=("/elsewhere/api.h",))), 1)
         assert "Roots declared in: /elsewhere/api.h" in _printed(capsys)
 
     def test_announce_names_the_exclusions(self, capsys: pytest.CaptureFixture[str]) -> None:
-        announce(_plan(replace(REQUEST, exclude=("*.pb.cc",))))
+        announce(_plan(replace(REQUEST, exclude=("*.pb.cc",))), 1)
         assert "Excluding patterns: *.pb.cc" in _printed(capsys)
 
-    def test_announce_names_each_unit(self, capsys: pytest.CaptureFixture[str]) -> None:
-        announce(_plan())
-        assert "Parsing: /elsewhere/src/a.cpp" in _printed(capsys)
+    def test_announce_names_the_libclang(self, capsys: pytest.CaptureFixture[str]) -> None:
+        announce(_plan(), 1)
+        assert "Libclang: libclang.so\n" in _printed(capsys)
 
-    def test_summarize_names_each_fallback(self, capsys: pytest.CaptureFixture[str]) -> None:
-        result = Scan(sites={Site("/elsewhere/src/a.cpp", 4, 2, "start")})
-        summarize(_plan(), result, [])
-        assert "every entity named start: /elsewhere/src/a.cpp:4:2" in _printed(capsys)
+    def test_announce_counts_no_more_jobs_than_units(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        announce(_plan(), 8)
+        assert "Jobs: 1\n" in _printed(capsys)
+
+    def test_listen_stays_quiet_when_not_verbose(self) -> None:
+        assert not isinstance(listen(_args("src"), _plan()), Loud)
+
+    def test_listen_is_loud_when_verbose(self) -> None:
+        assert isinstance(listen(_args("--verbose", "src"), _plan()), Loud)
+
+    def test_tally_counts_the_errors(self, capsys: pytest.CaptureFixture[str]) -> None:
+        tally(_plan(), ["first", "second"])
+        assert "Translation units parsed: 1\nErrors: 2\n" in _printed(capsys)
+
+    def test_summarize_counts_the_warnings(self, capsys: pytest.CaptureFixture[str]) -> None:
+        summarize(_plan(), Scan(sites={START}), [])
+        assert "Warnings: 1\n" in _printed(capsys)
 
     def test_summarize_counts_the_findings(self, capsys: pytest.CaptureFixture[str]) -> None:
         summarize(_plan(), Scan(), [DEAD])
@@ -271,6 +302,39 @@ class TestOutput:
     def test_report_lists_each_finding(self, capsys: pytest.CaptureFixture[str]) -> None:
         report(_args("src"), _plan(), Scan(), [DEAD])
         assert _printed(capsys) == f"{describe(DEAD)}\n"
+
+
+@pytest.mark.unit
+class TestLoud:
+    def test_names_a_unit_as_it_starts(self, capsys: pytest.CaptureFixture[str]) -> None:
+        Loud(3).started(2, UNIT)
+        assert _printed(capsys) == "Parsing [2/3]: /elsewhere/src/a.cpp\n"
+
+    def test_times_a_unit_it_parsed(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _finished(Outcome(Scan(), 1.0, 0.5))
+        assert _printed(capsys) == (
+            "Parsed [1/1]: /elsewhere/src/a.cpp in 1.5s (parse 1.0s, walk 0.5s)\n"
+        )
+
+    def test_names_a_unit_that_failed(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _finished(Outcome(Scan(errors=["boom"]), 1.0))
+        assert _printed(capsys) == "Failed [1/1]: /elsewhere/src/a.cpp in 1.0s with 1 error(s)\n"
+
+    def test_prints_each_error_as_it_comes(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _finished(Outcome(Scan(errors=["boom", "bang"])))
+        assert _complained(capsys) == "Error: boom\nError: bang\n"
+
+    def test_warns_of_each_fallback_as_it_comes(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _finished(Outcome(Scan(sites={START})))
+        assert _complained(capsys) == WARNED
+
+    def test_warns_of_a_fallback_only_once(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _finished(Outcome(Scan(sites={START})), Outcome(Scan(sites={START})))
+        assert _complained(capsys) == WARNED
+
+    def test_names_a_unit_still_being_parsed(self, capsys: pytest.CaptureFixture[str]) -> None:
+        Loud(1).waiting(1, UNIT, 30.0)
+        assert _printed(capsys) == "Still parsing [1/1]: /elsewhere/src/a.cpp after 30.0s\n"
 
 
 @pytest.mark.unit
@@ -295,9 +359,23 @@ class TestMain:
         scan_finds(_plan(), _dead(LATER, DEAD))
         assert run_cli(["--fail-fast", *RUN])[1] == f"{describe(DEAD)}\n"
 
-    def test_verbose_announces_the_units(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+    def test_verbose_names_each_unit(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
         scan_finds(_plan(), Scan())
-        assert "Parsing: /elsewhere/src/a.cpp" in run_cli(["--verbose", *RUN])[1]
+        assert "Parsing [1/1]: /elsewhere/src/a.cpp\n" in run_cli(["--verbose", *RUN])[1]
+
+    def test_verbose_follows_the_roots(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan())
+        assert "\nFollowing references from the roots.\n" in run_cli(["--verbose", *RUN])[1]
+
+    def test_verbose_counts_the_errors(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        scan_finds(_plan(), Scan(errors=["boom"]))
+        assert "\nErrors: 1\n" in run_cli(["--verbose", *RUN])[1]
+
+    def test_verbose_prints_an_error_as_it_comes_and_at_the_end(
+        self, scan_finds: ScanFinds, run_cli: RunCli
+    ) -> None:
+        scan_finds(_plan(), Scan(errors=["boom"]))
+        assert run_cli(["--verbose", *RUN])[2] == "Error: boom\nError: boom\n"
 
     def test_scans_with_the_jobs_asked_for(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
         jobs = scan_finds(_plan(), Scan())

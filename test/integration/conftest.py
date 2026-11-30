@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 from clang.cindex import Cursor
 
+from assert_cpp_definition_is_used import scanner
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
 
 if TYPE_CHECKING:
@@ -44,3 +45,8 @@ def newer_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(name="unknown_bindings")
 def unknown_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Cursor, "from_result", staticmethod(lambda result: result))
+
+
+@pytest.fixture(name="quick_heartbeat")
+def quick_heartbeat_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scanner, "HEARTBEAT", 0.001)
