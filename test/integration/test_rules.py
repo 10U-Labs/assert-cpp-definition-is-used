@@ -24,7 +24,7 @@ from test_trees import (
 from assert_cpp_definition_is_used.cli import EXIT_SUCCESS
 
 if TYPE_CHECKING:
-    from test_fixture_types import ExitCodeOf, StdoutOf
+    from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf
 
 KINDS_FINDINGS = """\
 src/main.cpp:2:25: enumerator geo::Color::Green is reached from no root
@@ -121,6 +121,6 @@ class TestCallsTheCompilerMakes:
     def test_a_dependent_name_leaves_other_names_dead(self, stdout_of: StdoutOf) -> None:
         assert "member function Lamp::stop is reached from no root" in stdout_of(DEPENDENT, RUN)
 
-    def test_verbose_names_where_it_falls_back(self, stdout_of: StdoutOf) -> None:
-        printed = stdout_of(DEPENDENT, ["--verbose", *RUN])
-        assert "Falling back to every entity named start: src/main.cpp:3:46" in printed
+    def test_verbose_warns_where_it_falls_back(self, stderr_of: StderrOf) -> None:
+        complained = stderr_of(DEPENDENT, ["--verbose", *RUN])
+        assert "Warning: falling back to every entity named start: src/main.cpp:3:46" in complained

@@ -7,3 +7,4 @@
 - [Tiers follow the standard pyramid](tiers-follow-the-standard-pyramid.md) — unit uses doubles and touches no file or libclang; integration runs real files and libclang in-process; e2e runs a subprocess
 - [A sample is a file, not a literal](a-sample-is-a-file-not-a-literal.md) — C++ inputs live under the integration and e2e samples/ and lib/test_trees maps them into trees
 - [mypy reads the source](mypy-reads-the-source.md) — mypy-test uses MYPYPATH=lib:src without installing, so there is no py.typed
+- [Verbose is loud at all times](verbose-is-loud-at-all-times.md) — --verbose prints every step, error and warning as it happens, flushed, with a heartbeat; never silent
