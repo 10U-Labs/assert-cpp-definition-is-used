@@ -3,6 +3,52 @@ concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
 jobs:
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Lay out the clean and mutual samples
+        run: |
+          unit='[{"directory": "%s", "file": "main.cpp", "arguments": %s}]\n'
+          for sample in clean mutual; do
+            tree="$PWD/step/$sample"
+            mkdir -p "$tree/build"
+            cp "test/e2e/samples/$sample/main.cpp" "$tree/"
+            printf "$unit" "$tree" '["c++", "-c", "main.cpp"]' \
+              > "$tree/build/compile_commands.json"
+          done
+      - name: Run the action with inputs the shell must not run
+        uses: ./
+        with:
+          build-dir: step/clean/build
+          exclude: "x'; touch pwned-by-eval; echo '$(touch pwned-by-expansion)"
+          trees: step/clean
+          verbose: true
+      - name: Assert no input ran as a command
+        run: |
+          test ! -e pwned-by-eval
+          test ! -e pwned-by-expansion
+      - continue-on-error: true
+        id: dead
+        name: Run the action over a dead cycle
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          trees: step/mutual
+      - if: steps.dead.outcome != 'failure'
+        name: Fail unless the dead cycle failed its step
+        run: exit 1
+      - name: Run the action with two space-separated roots
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          roots: "::main ::ping"
+          trees: step/mutual
   assert-no-comments:
     runs-on: ubuntu-latest
     steps:
@@ -261,6 +307,7 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs:
+      - action
       - assert-no-comments
       - assert-no-inline-directives
       - assert-no-linter-config-files
