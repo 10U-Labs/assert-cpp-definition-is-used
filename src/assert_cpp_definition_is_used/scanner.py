@@ -403,13 +403,17 @@ def _unit(entry: dict[str, object]) -> Unit:
     return Unit(path=path, arguments=libclang_arguments(arguments, directory, path))
 
 
+def read_json(path: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError) as error:
+        raise ScanError(f"Cannot read {path}: {error}") from error
+
+
 def read_units(build_dir: str, sources: Sequence[str], exclude: Sequence[str]) -> list[Unit]:
     database = os.path.join(build_dir, "compile_commands.json")
-    try:
-        with open(database, encoding="utf-8") as handle:
-            entries = json.load(handle)
-    except (OSError, ValueError) as error:
-        raise ScanError(f"Cannot read {database}: {error}") from error
+    entries = read_json(database)
     try:
         units = [_unit(entry) for entry in entries]
     except (KeyError, TypeError) as error:

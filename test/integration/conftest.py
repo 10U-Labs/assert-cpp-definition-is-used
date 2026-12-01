@@ -5,12 +5,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 from clang.cindex import Cursor
+from test_saved import rewritten
+from test_trees import TWO_SHARDS
 
 from assert_cpp_definition_is_used import scanner
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
 
 if TYPE_CHECKING:
-    from test_fixture_types import ScanOf, WriteTree
+    from test_fixture_types import MergeChanged, Ran, RunCli, SaveShards, ScanOf, WriteTree
 
     from assert_cpp_definition_is_used.scanner import Scan
 
@@ -50,3 +52,17 @@ def unknown_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(name="quick_heartbeat")
 def quick_heartbeat_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scanner, "HEARTBEAT", 0.001)
+
+
+@pytest.fixture(name="merge_changed")
+def merge_changed_fixture(
+    write_tree: WriteTree, run_cli: RunCli, save_shards: SaveShards
+) -> MergeChanged:
+    def merged(files: dict[str, str], changes: dict[str, object], args: list[str]) -> Ran:
+        root = write_tree(files)
+        merging = save_shards(TWO_SHARDS, args)
+        first = root / next(iter(TWO_SHARDS))
+        first.write_text(rewritten(first.read_text(encoding="utf-8"), **changes), encoding="utf-8")
+        return run_cli(merging)
+
+    return merged

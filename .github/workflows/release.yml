@@ -49,6 +49,27 @@ jobs:
           build-dir: step/mutual/build
           roots: "::main ::ping"
           trees: step/mutual
+      - name: Save the first shard of the dead cycle
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          save: step/shard-1.json
+          shard: 1/2
+          trees: step/mutual
+      - name: Save the second shard of the dead cycle
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          save: step/shard-2.json
+          shard: 2/2
+          trees: step/mutual
+      - name: Merge the shards with no build directory
+        uses: ./
+        with:
+          merge: step/shard-*.json
+          trees: step/mutual
+          verbose: true
+          warn-only: true
   assert-no-comments:
     runs-on: ubuntu-latest
     steps:

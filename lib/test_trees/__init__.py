@@ -51,6 +51,9 @@ UNREADABLE = {"src/main.cpp": BAD_DATABASE_SOURCE, DATABASE: "databases/unreadab
 NOT_A_LIST = {DATABASE: "databases/not_a_list.json"}
 
 RUN = ["--build-dir", "build", "src"]
+SHARD_FILE = "shard-1.json"
+SHARD_RUN = ["--shard", "1/2", "--save", SHARD_FILE, *RUN]
+TWO_SHARDS = {SHARD_FILE: "1/2", "shard-2.json": "2/2"}
 WIDE_RUN = ["--build-dir", "build", "--jobs", "1", "src"]
 POOL_RUN = ["--build-dir", "build", "--jobs", "2", "src"]
 TESTED_RUN = ["--build-dir", "build", "--sources", "src", "--sources", "test", "src"]

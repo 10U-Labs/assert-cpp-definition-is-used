@@ -11,17 +11,21 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from test_doubles import (
     BUNDLED,
+    RELEASE,
     WORK,
     FakeConfig,
     FakeIndex,
     FakeLibrary,
     FakePool,
+    MemoryFiles,
     open_library,
     prototype,
 )
+from test_trees import SHARD_RUN
 
-from assert_cpp_definition_is_used import cli, scanner
-from assert_cpp_definition_is_used.scanner import Outcome, Scan, ScanError
+from assert_cpp_definition_is_used import cli, scanner, shards
+from assert_cpp_definition_is_used.cli import Plan
+from assert_cpp_definition_is_used.scanner import Outcome, Request, Scan, ScanError, Unit
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -34,12 +38,14 @@ if TYPE_CHECKING:
         LibclangAnswers,
         Parses,
         ReadingRaises,
+        Ran,
+        RunCli,
         ScanBreaks,
         ScanFinds,
+        ShardRun,
     )
 
-    from assert_cpp_definition_is_used.cli import Plan
-    from assert_cpp_definition_is_used.scanner import Progress, Request, Unit
+    from assert_cpp_definition_is_used.scanner import Progress
 
 
 @pytest.fixture(name="virtual_filesystem", autouse=True)
@@ -60,6 +66,19 @@ def virtual_filesystem_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(scanner, "os", system)
     monkeypatch.setattr(cli, "os", system)
+
+
+@pytest.fixture(name="fixed_release", autouse=True)
+def fixed_release_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shards, "version", lambda _name: RELEASE)
+
+
+@pytest.fixture(name="memory_files")
+def memory_files_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    memory = MemoryFiles()
+    monkeypatch.setattr(scanner, "open", memory.open_file, raising=False)
+    monkeypatch.setattr(shards, "open", memory.open_file, raising=False)
+    return memory.files
 
 
 @pytest.fixture(name="source_ranges")
@@ -226,3 +245,21 @@ def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
         monkeypatch.setattr(cli, "scan", scanned)
 
     return breaks
+
+
+@pytest.fixture(name="shard_run")
+def shard_run_fixture(scan_finds: ScanFinds, run_cli: RunCli) -> ShardRun:
+    def runs(result: Scan, *flags: str) -> Ran:
+        request = Request(
+            libclang=BUNDLED,
+            trees=(f"{WORK}/src",),
+            root_names=("main",),
+            root_headers=(),
+            exclude=(),
+        )
+        listed = [Unit(path=f"{WORK}/src/{name}", arguments=()) for name in ("a.cpp", "b.cpp")]
+        plan = Plan(listed[:1], request, "build/compile_commands.json", listed, (1, 2))
+        scan_finds(plan, result)
+        return run_cli([*flags, *SHARD_RUN])
+
+    return runs

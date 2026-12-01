@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ SOURCE = "/work/src/main.cpp"
 BUNDLED = "/bundled/libclang.so"
 NOT_A_LIBRARY = "/work/notes.txt"
 TOO_OLD = "/opt/libclang-3.so"
+RELEASE = "1.0"
 UNLISTED_KIND = 437
 
 
@@ -253,6 +255,30 @@ class Recorder(Progress):
 
     def waiting(self, number: int, unit: Unit, seconds: float) -> None:
         self.heard.append(("waiting", number))
+
+
+class KeptFile(io.StringIO):
+    def __init__(self, files: dict[str, str], path: str) -> None:
+        super().__init__()
+        self.files = files
+        self.path = path
+
+    def close(self) -> None:
+        if not self.closed:
+            self.files[self.path] = self.getvalue()
+        super().close()
+
+
+@dataclass
+class MemoryFiles:
+    files: dict[str, str] = field(default_factory=dict)
+
+    def open_file(self, path: str, mode: str = "r", **_options: object) -> io.StringIO:
+        if "absent" in path:
+            raise FileNotFoundError(f"No such file or directory: '{path}'")
+        if mode == "w":
+            return KeptFile(self.files, path)
+        return io.StringIO(self.files[path])
 
 
 def open_library(path: str) -> None:

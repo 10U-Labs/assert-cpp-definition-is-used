@@ -70,7 +70,7 @@ REQUEST = Request(
 
 
 def _plan(request: Request = REQUEST) -> Plan:
-    return Plan(units=[UNIT], request=request, database="build/db.json")
+    return Plan(units=[UNIT], request=request, database="build/db.json", listed=[UNIT])
 
 
 def _printed(capsys: pytest.CaptureFixture[str]) -> str:
@@ -276,31 +276,31 @@ class TestOutput:
         assert isinstance(listen(_args("--verbose", "src"), _plan()), Loud)
 
     def test_tally_counts_the_errors(self, capsys: pytest.CaptureFixture[str]) -> None:
-        tally(_plan(), ["first", "second"])
+        tally(1, ["first", "second"])
         assert "Translation units parsed: 1\nErrors: 2\n" in _printed(capsys)
 
     def test_summarize_counts_the_warnings(self, capsys: pytest.CaptureFixture[str]) -> None:
-        summarize(_plan(), Scan(sites={START}), [])
+        summarize(1, Scan(sites={START}), [])
         assert "Warnings: 1\n" in _printed(capsys)
 
     def test_summarize_counts_the_findings(self, capsys: pytest.CaptureFixture[str]) -> None:
-        summarize(_plan(), Scan(), [DEAD])
+        summarize(1, Scan(), [DEAD])
         assert "Findings: 1\n  Dead: /elsewhere/a.cpp:3:6" in _printed(capsys)
 
     def test_report_verbose_summarizes(self, capsys: pytest.CaptureFixture[str]) -> None:
-        report(_args("--verbose", "src"), _plan(), Scan(), [DEAD])
+        report(_args("--verbose", "src"), 1, Scan(), [DEAD])
         assert "Translation units parsed: 1" in _printed(capsys)
 
     def test_report_count_prints_the_count(self, capsys: pytest.CaptureFixture[str]) -> None:
-        report(_args("--count", "src"), _plan(), Scan(), [DEAD, DEAD])
+        report(_args("--count", "src"), 1, Scan(), [DEAD, DEAD])
         assert _printed(capsys) == "2\n"
 
     def test_report_quiet_prints_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
-        report(_args("--quiet", "src"), _plan(), Scan(), [DEAD])
+        report(_args("--quiet", "src"), 1, Scan(), [DEAD])
         assert not _printed(capsys)
 
     def test_report_lists_each_finding(self, capsys: pytest.CaptureFixture[str]) -> None:
-        report(_args("src"), _plan(), Scan(), [DEAD])
+        report(_args("src"), 1, Scan(), [DEAD])
         assert _printed(capsys) == f"{describe(DEAD)}\n"
 
 

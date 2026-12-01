@@ -13,7 +13,18 @@ from test_trees import DATABASE
 from assert_cpp_definition_is_used.cli import main
 
 if TYPE_CHECKING:
-    from test_fixture_types import ExitCodeOf, RunCli, RunOver, StderrOf, StdoutOf, WriteTree
+    from test_fixture_types import (
+        ExitCodeOf,
+        MergeAfter,
+        Ran,
+        RunCli,
+        RunOver,
+        SaveShards,
+        StderrOf,
+        StdoutOf,
+        WholeAndSplit,
+        WriteTree,
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -107,3 +118,36 @@ def exit_code_of_fixture(run_over: RunOver) -> ExitCodeOf:
         return run_over(files, args)[0]
 
     return exited
+
+
+@pytest.fixture(name="save_shards")
+def save_shards_fixture(run_cli: RunCli) -> SaveShards:
+    def saved(shards: dict[str, str], args: list[str]) -> list[str]:
+        for path, part in shards.items():
+            run_cli(["--shard", part, "--save", path, *args])
+        return [*args, "--merge", *shards]
+
+    return saved
+
+
+@pytest.fixture(name="merge_after")
+def merge_after_fixture(
+    write_tree: WriteTree, run_cli: RunCli, save_shards: SaveShards
+) -> MergeAfter:
+    def merged(files: dict[str, str], shards: dict[str, str], args: list[str]) -> Ran:
+        write_tree(files)
+        return run_cli(save_shards(shards, args))
+
+    return merged
+
+
+@pytest.fixture(name="whole_and_split")
+def whole_and_split_fixture(
+    write_tree: WriteTree, run_cli: RunCli, save_shards: SaveShards
+) -> WholeAndSplit:
+    def both(files: dict[str, str], count: int, args: list[str]) -> tuple[Ran, Ran]:
+        write_tree(files)
+        shards = {f"shard-{index}.json": f"{index}/{count}" for index in range(1, count + 1)}
+        return run_cli(args), run_cli(save_shards(shards, args))
+
+    return both

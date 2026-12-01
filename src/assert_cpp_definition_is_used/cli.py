@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NoReturn
 
 from .scanner import HEARTBEAT, Progress, Request, ScanError, display, load, read_units, scan
+from .shards import Saved, combine, disagreements, read_saved, save
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -25,6 +26,8 @@ class Plan:
     units: list[Unit]
     request: Request
     database: str
+    listed: list[Unit] = field(default_factory=list)
+    shard: tuple[int, int] = (1, 1)
 
 
 def positive(value: str) -> int:
@@ -32,6 +35,14 @@ def positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError(f"{value} is not a positive count")
     return number
+
+
+def shard(value: str) -> tuple[int, int]:
+    index, _, count = value.partition("/")
+    numbers = (int(index), int(count))
+    if not 1 <= numbers[0] <= numbers[1]:
+        raise argparse.ArgumentTypeError(f"{value} is not INDEX/COUNT, counting from 1")
+    return numbers
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -56,9 +67,11 @@ def create_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--build-dir",
-        required=True,
         metavar="DIR",
-        help="A directory holding compile_commands.json, as CMake writes it.",
+        help=(
+            "A directory holding compile_commands.json, as CMake writes it. Required, "
+            "except with --merge."
+        ),
     )
 
     parser.add_argument(
@@ -112,6 +125,36 @@ def create_parser() -> argparse.ArgumentParser:
         help=(
             "Comma-separated glob patterns. A matching source file is not parsed, and a "
             "definition in a matching file is not reported."
+        ),
+    )
+
+    parser.add_argument(
+        "--shard",
+        type=shard,
+        metavar="INDEX/COUNT",
+        help=(
+            "Parse only one slice of the translation units: sorted by path, every COUNTth "
+            "unit from the INDEXth on. Needs --save."
+        ),
+    )
+
+    split_group = parser.add_mutually_exclusive_group()
+    split_group.add_argument(
+        "--save",
+        metavar="PATH",
+        help=(
+            "Write what the parsed units hold to PATH, for a later --merge, and report "
+            "nothing."
+        ),
+    )
+    split_group.add_argument(
+        "--merge",
+        nargs="+",
+        action="extend",
+        metavar="PATH",
+        help=(
+            "Parse nothing: merge the scans that each shard's --save wrote and report on "
+            "them as one whole run would. Takes the trees and the options the shards took."
         ),
     )
 
@@ -169,24 +212,44 @@ def root_names(roots: Sequence[str] | None) -> list[str]:
     return [name.removeprefix("::") for name in roots] if roots else [DEFAULT_ROOT]
 
 
+def checked(args: argparse.Namespace, libclang: str) -> Request:
+    return Request(
+        libclang=libclang,
+        trees=tuple(existing(args.trees)),
+        root_names=tuple(root_names(args.roots)),
+        root_headers=tuple(os.path.realpath(h) for h in args.roots_declared_in or ()),
+        exclude=tuple(parse_patterns(args.exclude)),
+    )
+
+
+def settings(args: argparse.Namespace) -> dict[str, list[str]]:
+    request = checked(args, args.libclang or "")
+    return {
+        "trees": sorted(request.trees),
+        "--sources": sorted(existing(args.sources or args.trees)),
+        "--exclude": sorted(request.exclude),
+        "--root": sorted(request.root_names),
+        "--roots-declared-in": sorted(request.root_headers),
+        "--libclang": [request.libclang] if request.libclang else [],
+    }
+
+
 def prepare(args: argparse.Namespace) -> Plan:
-    trees = existing(args.trees)
     sources = existing(args.sources or args.trees)
-    exclude = parse_patterns(args.exclude)
-    libclang = load(args.libclang)
+    request = checked(args, load(args.libclang))
     database = os.path.join(args.build_dir, "compile_commands.json")
-    units = read_units(args.build_dir, sources, exclude)
+    units = read_units(args.build_dir, sources, request.exclude)
     if not units:
         shown = ", ".join(display(source) for source in sources)
         raise ScanError(f"{database} lists no translation unit under {shown}")
-    request = Request(
-        libclang=libclang,
-        trees=tuple(trees),
-        root_names=tuple(root_names(args.roots)),
-        root_headers=tuple(os.path.realpath(h) for h in args.roots_declared_in or ()),
-        exclude=tuple(exclude),
+    index, count = args.shard or (1, 1)
+    return Plan(
+        units=units[index - 1 :: count],
+        request=request,
+        database=database,
+        listed=units,
+        shard=(index, count),
     )
-    return Plan(units=units, request=request, database=database)
 
 
 def unnamed_roots(args: argparse.Namespace, result: Scan) -> list[str]:
@@ -261,16 +324,22 @@ class Loud(Progress):
         say(f"Still parsing {self._which(number, unit)} after {duration(seconds)}")
 
 
-def announce(plan: Plan, jobs: int) -> None:
-    request = plan.request
-    say(f"Reading {len(plan.units)} translation unit(s) from {plan.database}.")
+def announce_check(request: Request) -> None:
     say(f"Checking definitions under: {', '.join(display(t) for t in request.trees)}")
     say(f"Roots: {', '.join(request.root_names)}")
     for header in request.root_headers:
         say(f"Roots declared in: {display(header)}")
     if request.exclude:
         say(f"Excluding patterns: {', '.join(request.exclude)}")
-    say(f"Libclang: {request.libclang}")
+
+
+def announce(plan: Plan, jobs: int) -> None:
+    say(f"Reading {len(plan.listed)} translation unit(s) from {plan.database}.")
+    index, count = plan.shard
+    if count > 1:
+        say(f"Parsing shard {index}/{count}: {len(plan.units)} of them.")
+    announce_check(plan.request)
+    say(f"Libclang: {plan.request.libclang}")
     say(f"Jobs: {min(jobs, len(plan.units))}")
     say()
 
@@ -282,15 +351,22 @@ def listen(args: argparse.Namespace, plan: Plan) -> Progress:
     return Loud(len(plan.units))
 
 
-def tally(plan: Plan, problems: Sequence[str]) -> None:
+def tally(units: int, problems: Sequence[str]) -> None:
     say()
-    say(f"Translation units parsed: {len(plan.units)}")
+    say(f"Translation units parsed: {units}")
     say(f"Errors: {len(problems)}")
 
 
-def summarize(plan: Plan, result: Scan, findings: Sequence[Definition]) -> None:
+def refuse(args: argparse.Namespace, units: int, problems: Sequence[str]) -> None:
+    if problems:
+        if args.verbose:
+            tally(units, problems)
+        fail(problems)
+
+
+def summarize(units: int, result: Scan, findings: Sequence[Definition]) -> None:
     say()
-    say(f"Translation units parsed: {len(plan.units)}")
+    say(f"Translation units parsed: {units}")
     say(f"Definitions checked: {len(result.definitions)}")
     say(f"Roots: {len(result.roots.keys())}")
     say(f"Warnings: {len(result.sites)}")
@@ -300,10 +376,10 @@ def summarize(plan: Plan, result: Scan, findings: Sequence[Definition]) -> None:
 
 
 def report(
-    args: argparse.Namespace, plan: Plan, result: Scan, findings: Sequence[Definition]
+    args: argparse.Namespace, units: int, result: Scan, findings: Sequence[Definition]
 ) -> None:
     if args.verbose:
-        summarize(plan, result, findings)
+        summarize(units, result, findings)
     elif args.count:
         say(str(len(findings)))
     elif not args.quiet:
@@ -311,23 +387,68 @@ def report(
             say(describe(finding))
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    args = create_parser().parse_args(argv)
-    try:
-        plan = prepare(args)
-        result = scan(plan.units, plan.request, args.jobs, listen(args, plan))
-    except ScanError as error:
-        fail([str(error)])
-    problems = [*result.errors, *unnamed_roots(args, result)]
-    if problems:
+def parsed(args: argparse.Namespace) -> tuple[Plan, Scan]:
+    plan = prepare(args)
+    return plan, scan(plan.units, plan.request, args.jobs, listen(args, plan))
+
+
+def keep(args: argparse.Namespace) -> None:
+    plan, result = parsed(args)
+    refuse(args, len(plan.units), result.errors)
+    units = tuple(unit.path for unit in plan.listed)
+    save(Saved(args.save, plan.shard, units, settings(args), result))
+    if args.verbose:
+        index, count = plan.shard
+        say()
+        say(f"Saved shard {index}/{count} to {args.save}.")
+
+
+def scanned(args: argparse.Namespace) -> tuple[int, Scan]:
+    plan, result = parsed(args)
+    return len(plan.units), result
+
+
+def merged(args: argparse.Namespace) -> tuple[int, Scan]:
+    if args.verbose:
+        say(f"Merging {len(args.merge)} saved scan(s).")
+        announce_check(checked(args, ""))
+        say()
+    saved: list[Saved] = []
+    for path in args.merge:
+        saved.append(read_saved(path))
         if args.verbose:
-            tally(plan, problems)
+            index, count = saved[-1].shard
+            say(f"Read shard {index}/{count} from {path}.")
+    problems = disagreements(saved, settings(args))
+    if problems:
         fail(problems)
+    return len(saved[0].units), combine(saved)
+
+
+def conclude(args: argparse.Namespace, units: int, result: Scan) -> NoReturn:
+    refuse(args, units, [*result.errors, *unnamed_roots(args, result)])
     if args.verbose:
         say()
         say("Following references from the roots.")
     findings = result.dead()
     if args.fail_fast:
         findings = findings[:1]
-    report(args, plan, result, findings)
+    report(args, units, result, findings)
     sys.exit(EXIT_SUCCESS if args.warn_only or not findings else EXIT_FINDINGS)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = create_parser()
+    args = parser.parse_args(argv)
+    if args.shard and not args.save:
+        parser.error("--shard needs --save")
+    if not (args.build_dir or args.merge):
+        parser.error("the following arguments are required: --build-dir")
+    try:
+        if args.save:
+            keep(args)
+            sys.exit(EXIT_SUCCESS)
+        units, result = merged(args) if args.merge else scanned(args)
+    except ScanError as error:
+        fail([str(error)])
+    conclude(args, units, result)

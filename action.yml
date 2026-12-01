@@ -2,8 +2,8 @@
 description: Assert every C++ definition is reached from a root of the program
 inputs:
   build-dir:
-    description: Directory holding compile_commands.json
-    required: true
+    description: Directory holding compile_commands.json, not needed with merge
+    required: false
   count:
     default: "false"
     description: Print only how many definitions are dead
@@ -21,6 +21,9 @@ inputs:
   libclang:
     description: The libclang shared library to parse with
     required: false
+  merge:
+    description: Saved scans to merge and report on (space-separated, globs)
+    required: false
   quiet:
     default: "false"
     description: Suppress output, exit code only
@@ -30,6 +33,12 @@ inputs:
     required: false
   roots-declared-in:
     description: Headers whose declared functions are roots (space-separated)
+    required: false
+  save:
+    description: Write the scan to this file for a later merge; report nothing
+    required: false
+  shard:
+    description: Parse only this slice of the units, as INDEX/COUNT; needs save
     required: false
   sources:
     description: Trees whose translation units are parsed (space-separated)
@@ -59,15 +68,19 @@ runs:
         INPUT_FAIL_FAST: ${{ inputs.fail-fast }}
         INPUT_JOBS: ${{ inputs.jobs }}
         INPUT_LIBCLANG: ${{ inputs.libclang }}
+        INPUT_MERGE: ${{ inputs.merge }}
         INPUT_QUIET: ${{ inputs.quiet }}
         INPUT_ROOTS: ${{ inputs.roots }}
         INPUT_ROOTS_DECLARED_IN: ${{ inputs.roots-declared-in }}
+        INPUT_SAVE: ${{ inputs.save }}
+        INPUT_SHARD: ${{ inputs.shard }}
         INPUT_SOURCES: ${{ inputs.sources }}
         INPUT_TREES: ${{ inputs.trees }}
         INPUT_VERBOSE: ${{ inputs.verbose }}
         INPUT_WARN_ONLY: ${{ inputs.warn-only }}
       run: |
-        args=(--build-dir "$INPUT_BUILD_DIR")
+        args=()
+        [ -n "$INPUT_BUILD_DIR" ] && args+=(--build-dir "$INPUT_BUILD_DIR")
         [ "$INPUT_QUIET" = true ] && args+=(--quiet)
         [ "$INPUT_COUNT" = true ] && args+=(--count)
         [ "$INPUT_VERBOSE" = true ] && args+=(--verbose)
@@ -76,12 +89,18 @@ runs:
         [ -n "$INPUT_EXCLUDE" ] && args+=(--exclude "$INPUT_EXCLUDE")
         [ -n "$INPUT_JOBS" ] && args+=(--jobs "$INPUT_JOBS")
         [ -n "$INPUT_LIBCLANG" ] && args+=(--libclang "$INPUT_LIBCLANG")
+        [ -n "$INPUT_SAVE" ] && args+=(--save "$INPUT_SAVE")
+        [ -n "$INPUT_SHARD" ] && args+=(--shard "$INPUT_SHARD")
         set -f
         roots=($INPUT_ROOTS)
         headers=($INPUT_ROOTS_DECLARED_IN)
         sources=($INPUT_SOURCES)
         trees=($INPUT_TREES)
         set +f
+        scans=($INPUT_MERGE)
+        for scan in "${scans[@]}"; do
+          args+=(--merge "$scan")
+        done
         for root in "${roots[@]}"; do
           args+=(--root "$root")
         done

@@ -17,7 +17,7 @@ from test_trees import (
 )
 
 if TYPE_CHECKING:
-    from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf, WriteTree
+    from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf, WholeAndSplit, WriteTree
 
 STANDARD_FINDINGS = "src/main.cpp:14:5: function unused is reached from no root\n"
 
@@ -44,6 +44,12 @@ class TestTheCommandAsAStep:
 
     def test_parallel_parsing_counts_the_wide_program(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(WIDE, ["--count", *POOL_RUN]) == "13\n"
+
+    def test_shards_merge_into_what_the_whole_run_reports(
+        self, whole_and_split: WholeAndSplit
+    ) -> None:
+        whole, split = whole_and_split(WIDE, 2, POOL_RUN)
+        assert split == whole
 
     def test_verbose_names_each_unit_a_pool_parses(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(WIDE, ["--verbose", *POOL_RUN]).count("Parsed [") == 2
