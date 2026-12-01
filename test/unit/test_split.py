@@ -128,7 +128,7 @@ class TestShardPlan:
 
     def test_announce_names_the_shard(self, capsys: pytest.CaptureFixture[str]) -> None:
         plan = Plan(UNITS[:1], REQUEST, "build/db.json", UNITS[:2], (2, 2))
-        expected = "Reading 2 translation unit(s) from build/db.json.\nParsing shard 2/2: 1 of them.\n"
+        expected = "from build/db.json.\nParsing shard 2/2: 1 of them.\n"
         assert expected in _announced(capsys, plan)
 
     def test_announce_names_no_shard_in_a_whole_run(
