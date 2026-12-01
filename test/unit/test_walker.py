@@ -14,6 +14,7 @@ from test_doubles import (
     FakeLocation,
     FakeType,
     FakeTypes,
+    Methods,
     Redeclarations,
     entity,
     reference,
@@ -134,6 +135,8 @@ SPAN = entity(
     reference(K.CXX_BASE_SPECIFIER, None, types=FakeTypes(type=FakeType(declaration=BOUNDS))),
 )
 BOUND = {"c:@kind", "c:@min_version"}
+WRITTEN_DEFAULT = Methods(default_constructor=True)
+DEFAULTED_DEFAULT = Methods(default_constructor=True, defaulted=True)
 
 
 def _walker(library: FakeLibrary | None = None) -> Walker:
@@ -376,8 +379,8 @@ class TestEnclosing:
         assert "c:@Maker" not in _walked(maker).graph.edges
 
     def test_a_class_reaches_its_virtual_member(self) -> None:
-        shape = entity(K.CLASS_DECL, "Shape", entity(K.CXX_METHOD, "draw", virtual=True))
-        assert _walked(shape).graph.edges["c:@Shape"] == {"c:@draw"}
+        draw = entity(K.CXX_METHOD, "draw", methods=Methods(virtual=True))
+        assert _walked(entity(K.CLASS_DECL, "Shape", draw)).graph.edges["c:@Shape"] == {"c:@draw"}
 
     def test_a_class_does_not_reach_a_plain_member(self) -> None:
         assert "c:@Shape" not in _walked(SHAPE).graph.edges
@@ -662,7 +665,7 @@ class TestStructuredBindings:
 @pytest.mark.unit
 class TestGuardMembers:
     def test_a_member_whose_default_constructor_is_written_is_reached(self) -> None:
-        built = entity(K.CONSTRUCTOR, "LocalNameFrame", default_constructor=True)
+        built = entity(K.CONSTRUCTOR, "LocalNameFrame", methods=WRITTEN_DEFAULT)
         assert _holding(_guard(built)).graph.edges["c:@FrameGuard"] == {"c:@member0"}
 
     def test_a_member_whose_destructor_is_written_is_reached(self) -> None:
@@ -675,11 +678,11 @@ class TestGuardMembers:
         assert reached == {"c:@member0", "c:@member1"}
 
     def test_a_member_whose_default_constructor_is_defaulted_is_not_reached(self) -> None:
-        built = entity(K.CONSTRUCTOR, "Plain", default_constructor=True, defaulted=True)
+        built = entity(K.CONSTRUCTOR, "Plain", methods=DEFAULTED_DEFAULT)
         assert "c:@FrameGuard" not in _holding(_guard(built)).graph.edges
 
     def test_a_member_whose_destructor_is_defaulted_is_not_reached(self) -> None:
-        torn_down = entity(K.DESTRUCTOR, "~Plain", defaulted=True)
+        torn_down = entity(K.DESTRUCTOR, "~Plain", methods=Methods(defaulted=True))
         assert "c:@FrameGuard" not in _holding(_guard(torn_down)).graph.edges
 
     def test_a_constructor_that_takes_an_argument_does_not_make_a_guard(self) -> None:
