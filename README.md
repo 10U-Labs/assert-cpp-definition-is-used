@@ -183,8 +183,9 @@ so is every entity that a reachable definition references. A reference is
 anything the compiler resolves to the entity: a call, taking its address
 to register a callback, naming a type, a base class or a template
 argument, reading or writing a member, an enumerator in a `case` label,
-an operator such as `a + b` or `x[i]`, and the `begin`, `end` and
-iterator operators a range `for` calls.
+an operator such as `a + b` or `x[i]`, the `begin`, `end` and iterator
+operators a range `for` calls, and each data member a structured binding
+such as `auto [kind, version] = entry;` binds, a base class's included.
 
 A definition referenced only by itself, or only by definitions that are
 themselves unreachable, is dead. A unit outside `--sources` is never
@@ -203,6 +204,13 @@ Some calls appear in no source text. These rules cover them:
   program, such as a library, may call a virtual through a base class,
   and a constructor is often called from inside a standard template such
   as `std::make_unique`.
+- When a class is reachable, so is each data member whose type runs code
+  of the checked trees when it is built or torn down: a class defined in
+  the trees whose default constructor or destructor is written out, not
+  implicit or `= default`. A scope guard such as `LocalNameFrame names_;`
+  does its work by being built, so it is used though nothing names it. A
+  member whose type comes from outside the trees, such as `std::string`,
+  is used only when something references it.
 - When a reachable function is a coroutine, so are its promise type and
   the members of it the compiler calls: `get_return_object`,
   `initial_suspend`, `final_suspend`, `return_void`, `return_value`,

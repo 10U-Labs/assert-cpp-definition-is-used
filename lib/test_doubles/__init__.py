@@ -63,6 +63,8 @@ class Redeclarations:
 class Facts:
     definition: bool = False
     virtual: bool = False
+    default_constructor: bool = False
+    defaulted: bool = False
     referenced: FakeCursor | None = None
     redeclarations: Redeclarations = field(default_factory=Redeclarations)
     tokens: tuple[str, ...] = ()
@@ -140,6 +142,12 @@ class FakeCursor:
 
     def is_virtual_method(self) -> bool:
         return self.facts.virtual
+
+    def is_default_constructor(self) -> bool:
+        return self.facts.default_constructor
+
+    def is_default_method(self) -> bool:
+        return self.facts.defaulted
 
     def walk_preorder(self) -> Iterator[FakeCursor]:
         yield self

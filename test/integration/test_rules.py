@@ -4,12 +4,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 from test_trees import (
+    BINDING,
     CALLBACK,
     CONSTANT_TABLE,
     COROUTINE,
     DATA_MEMBER,
     DEPENDENT,
     DESTRUCTOR,
+    GUARD,
     KINDS,
     MUTUAL,
     OVERLOADS,
@@ -44,6 +46,11 @@ src/main.cpp:10:41: data member geo::Box::pointer is reached from no root
 src/main.cpp:11:20: alias template geo::Boxed is reached from no root
 src/main.cpp:12:22: function template geo::twice is reached from no root
 src/main.cpp:13:5: variable geo::tally is reached from no root
+"""
+
+GUARD_FINDINGS = """\
+src/main.cpp:23:9: data member Holder::spare is reached from no root
+src/main.cpp:24:9: data member Holder::clock is reached from no root
 """
 
 
@@ -85,6 +92,19 @@ class TestReachability:
             "src/main.cpp:1:30: data member Pair::second is reached from no root\n"
         )
 
+    def test_a_data_member_read_only_through_a_structured_binding_is_alive(
+        self, stdout_of: StdoutOf
+    ) -> None:
+        assert "Entry::" not in stdout_of(BINDING, RUN)
+
+    def test_a_base_member_read_only_through_a_structured_binding_is_alive(
+        self, stdout_of: StdoutOf
+    ) -> None:
+        assert "Bounds::" not in stdout_of(BINDING, RUN)
+
+    def test_structured_bindings_leave_nothing_dead(self, exit_code_of: ExitCodeOf) -> None:
+        assert exit_code_of(BINDING, RUN) == EXIT_SUCCESS
+
     def test_a_constant_table_nothing_reads_is_dead(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(CONSTANT_TABLE, RUN) == (
             "src/main.cpp:1:15: variable kPrimes is reached from no root\n"
@@ -106,6 +126,17 @@ class TestCallsTheCompilerMakes:
 
     def test_what_a_destructor_calls_is_alive(self, exit_code_of: ExitCodeOf) -> None:
         assert exit_code_of(DESTRUCTOR, RUN) == EXIT_SUCCESS
+
+    def test_a_default_constructed_scope_guard_member_is_alive(self, stdout_of: StdoutOf) -> None:
+        assert "Holder::names" not in stdout_of(GUARD, RUN)
+
+    def test_a_member_whose_type_has_only_a_destructor_is_alive(self, stdout_of: StdoutOf) -> None:
+        assert "Holder::closer" not in stdout_of(GUARD, RUN)
+
+    def test_only_members_whose_construction_runs_no_code_of_the_trees_are_dead(
+        self, stdout_of: StdoutOf
+    ) -> None:
+        assert stdout_of(GUARD, RUN) == GUARD_FINDINGS
 
     def test_a_static_registrar_runs_before_main(self, exit_code_of: ExitCodeOf) -> None:
         assert exit_code_of(REGISTRAR, RUN) == EXIT_SUCCESS

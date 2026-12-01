@@ -441,6 +441,7 @@ class Caches:
     constexpr: dict[str, bool] = field(default_factory=dict)
     paths: dict[str, str] = field(default_factory=dict)
     reported: dict[str, bool] = field(default_factory=dict)
+    guards: dict[str, bool] = field(default_factory=dict)
 
 
 def _anonymous(spelling: str) -> bool:
@@ -471,6 +472,12 @@ def _constructs(cursor: Cursor) -> bool:
     if kind == K.FUNCTION_TEMPLATE:
         return cursor.spelling.partition("<")[0] == cursor.semantic_parent.spelling
     return kind in FUNCTION_KINDS and cursor.is_virtual_method()
+
+
+def _runs_code(cursor: Cursor) -> bool:
+    kind = _kind(cursor)
+    built = kind == K.DESTRUCTOR or (kind == K.CONSTRUCTOR and cursor.is_default_constructor())
+    return built and not cursor.is_default_method()
 
 
 class Walker:
@@ -595,7 +602,7 @@ class Walker:
             self._root(cursor, key, path)
         if enclosing is not None:
             self.scan.graph.link(key, (enclosing,))
-            if _constructs(cursor):
+            if _constructs(cursor) or self._guards(cursor):
                 self.scan.graph.link(enclosing, (key,))
         if cursor.is_definition() and not _anonymous(spelling) and self._reported(path):
             labels = MEMBER_LABELS if _kind(cursor.semantic_parent) in CLASS_KINDS else LABELS
@@ -610,6 +617,19 @@ class Walker:
                     name=qualified_name(cursor),
                 ),
             )
+
+    def _guards(self, member: Cursor) -> bool:
+        if member.kind != K.FIELD_DECL:
+            return False
+        holder = self._class_of(member.type)
+        if holder is None or not within(self._path(holder), self.request.trees):
+            return False
+        key = self._key(holder, holder.get_usr())
+        known = self.caches.guards.get(key)
+        if known is None:
+            known = any(_runs_code(child) for child in holder.get_children())
+            self.caches.guards[key] = known
+        return known
 
     def _root(self, cursor: Cursor, key: str, path: str) -> None:
         if cursor.spelling in self.leaves:
@@ -638,6 +658,8 @@ class Walker:
     def _reference(self, node: Cursor, kind: CursorKind | None, owner: str) -> None:
         if kind == K.CXX_FOR_RANGE_STMT:
             self._range(node, owner)
+        elif kind == K.UNEXPOSED_DECL:
+            self._decomposition(node, owner)
         name = self._dependent_name(node, kind)
         if name is not None:
             self._fall_back(node, owner, (name,))
@@ -704,6 +726,25 @@ class Walker:
             self._fall_back(node, owner, (*RANGE_MEMBERS, *ITERATOR_MEMBERS))
         for begin in begins:
             self._link_members(owner, self._class_of(begin.result_type), ITERATOR_MEMBERS)
+
+    def _decomposition(self, node: Cursor, owner: str) -> None:
+        children = list(node.get_children())
+        if any(_kind(child) == K.UNEXPOSED_DECL for child in children):
+            for member in self._fields(self._class_of(children[-1].type), set()):
+                self.scan.graph.link(owner, self.targets(member))
+
+    def _fields(self, holder: Cursor | None, seen: set[str]) -> list[Cursor]:
+        if holder is None or holder.get_usr() in seen:
+            return []
+        seen.add(holder.get_usr())
+        found: list[Cursor] = []
+        for child in holder.get_children():
+            kind = _kind(child)
+            if kind == K.FIELD_DECL:
+                found.append(child)
+            elif kind == K.CXX_BASE_SPECIFIER:
+                found.extend(self._fields(self._class_of(child.type), seen))
+        return found
 
     def _coroutine(self, function: Cursor, key: str) -> None:
         returned = self._class_of(function.result_type)

@@ -120,6 +120,20 @@ ALIAS_TASK = entity(
         types=FakeTypes(underlying=FakeType(declaration=ALIASED_PROMISE)),
     ),
 )
+ENTRY = entity(
+    K.STRUCT_DECL,
+    "KeywordEntry",
+    entity(K.FIELD_DECL, "kind"),
+    entity(K.FIELD_DECL, "min_version"),
+    entity(K.CXX_METHOD, "valid"),
+)
+BOUNDS = entity(K.STRUCT_DECL, "Bounds", entity(K.FIELD_DECL, "low"), entity(K.FIELD_DECL, "high"))
+SPAN = entity(
+    K.STRUCT_DECL,
+    "Span",
+    reference(K.CXX_BASE_SPECIFIER, None, types=FakeTypes(type=FakeType(declaration=BOUNDS))),
+)
+BOUND = {"c:@kind", "c:@min_version"}
 
 
 def _walker(library: FakeLibrary | None = None) -> Walker:
@@ -166,6 +180,35 @@ def _coroutine_returning(task: FakeCursor | None) -> Scan:
     body = (FakeCursor(K.COMPOUND_STMT), FakeCursor(K.UNEXPOSED_STMT))
     returned = FakeTypes(result=FakeType(declaration=task))
     return _walked(entity(K.FUNCTION_DECL, "tick", *body, types=returned))
+
+
+def _binding(over: FakeType, *before: FakeCursor) -> Scan:
+    decomposition = FakeCursor(
+        K.UNEXPOSED_DECL,
+        children=[
+            *before,
+            FakeCursor(K.UNEXPOSED_DECL, "kind"),
+            FakeCursor(K.UNEXPOSED_DECL, "min_ver"),
+            reference(K.UNEXPOSED_EXPR, None, types=FakeTypes(type=over)),
+        ],
+    )
+    return _in_ping(FakeCursor(K.DECL_STMT, children=[decomposition]))
+
+
+def _holding(*declarations: FakeCursor | None) -> Scan:
+    fields = (
+        entity(
+            K.FIELD_DECL,
+            f"member{number}",
+            types=FakeTypes(type=FakeType(declaration=declaration)),
+        )
+        for number, declaration in enumerate(declarations)
+    )
+    return _walked(entity(K.CLASS_DECL, "FrameGuard", *fields))
+
+
+def _guard(*members: FakeCursor, at: FakeLocation | None = None) -> FakeCursor:
+    return entity(K.CLASS_DECL, "LocalNameFrame", *members, at=at)
 
 
 def _with_error(severity: int, where: FakeLocation, *top: FakeCursor) -> FakeTranslationUnit:
@@ -583,6 +626,75 @@ class TestRangeFor:
 
     def test_a_redeclared_template_does_not_fall_back(self) -> None:
         assert not _looping_over_an_instance_of(REDECLARED_VECTOR).graph.fallbacks
+
+
+@pytest.mark.unit
+class TestStructuredBindings:
+    def test_reaches_each_data_member_it_binds(self) -> None:
+        assert BOUND <= _binding(FakeType(declaration=ENTRY)).graph.edges["c:@ping"]
+
+    def test_does_not_reach_a_member_function_of_the_class(self) -> None:
+        assert "c:@valid" not in _binding(FakeType(declaration=ENTRY)).graph.edges["c:@ping"]
+
+    def test_reaches_the_data_members_of_a_base(self) -> None:
+        reached = _binding(FakeType(declaration=SPAN)).graph.edges["c:@ping"]
+        assert {"c:@low", "c:@high"} <= reached
+
+    def test_a_base_that_leads_back_to_its_class_is_searched_once(self) -> None:
+        chain = entity(K.STRUCT_DECL, "Chain", entity(K.FIELD_DECL, "link"))
+        back = FakeTypes(type=FakeType(declaration=chain))
+        chain.children.append(reference(K.CXX_BASE_SPECIFIER, None, types=back))
+        assert "c:@link" in _binding(FakeType(declaration=chain)).graph.edges["c:@ping"]
+
+    def test_an_attribute_ahead_of_the_bindings_hides_nothing(self) -> None:
+        attribute = FakeCursor(K.UNEXPOSED_ATTR)
+        assert BOUND <= _binding(FakeType(declaration=ENTRY), attribute).graph.edges["c:@ping"]
+
+    def test_a_binding_to_an_array_reaches_nothing(self) -> None:
+        assert "c:@ping" not in _binding(FakeType(TypeKind.CONSTANTARRAY)).graph.edges
+
+    def test_an_unexposed_declaration_with_no_bindings_reaches_nothing(self) -> None:
+        held = reference(K.UNEXPOSED_EXPR, None, types=FakeTypes(type=FakeType(declaration=ENTRY)))
+        unexposed = FakeCursor(K.UNEXPOSED_DECL, children=[held])
+        assert "c:@ping" not in _in_ping(unexposed).graph.edges
+
+
+@pytest.mark.unit
+class TestGuardMembers:
+    def test_a_member_whose_default_constructor_is_written_is_reached(self) -> None:
+        built = entity(K.CONSTRUCTOR, "LocalNameFrame", default_constructor=True)
+        assert _holding(_guard(built)).graph.edges["c:@FrameGuard"] == {"c:@member0"}
+
+    def test_a_member_whose_destructor_is_written_is_reached(self) -> None:
+        torn_down = entity(K.DESTRUCTOR, "~LocalNameFrame")
+        assert _holding(_guard(torn_down)).graph.edges["c:@FrameGuard"] == {"c:@member0"}
+
+    def test_a_second_member_of_one_guard_is_reached_too(self) -> None:
+        guard = _guard(entity(K.DESTRUCTOR, "~LocalNameFrame"))
+        reached = _holding(guard, guard).graph.edges["c:@FrameGuard"]
+        assert reached == {"c:@member0", "c:@member1"}
+
+    def test_a_member_whose_default_constructor_is_defaulted_is_not_reached(self) -> None:
+        built = entity(K.CONSTRUCTOR, "Plain", default_constructor=True, defaulted=True)
+        assert "c:@FrameGuard" not in _holding(_guard(built)).graph.edges
+
+    def test_a_member_whose_destructor_is_defaulted_is_not_reached(self) -> None:
+        torn_down = entity(K.DESTRUCTOR, "~Plain", defaulted=True)
+        assert "c:@FrameGuard" not in _holding(_guard(torn_down)).graph.edges
+
+    def test_a_constructor_that_takes_an_argument_does_not_make_a_guard(self) -> None:
+        built = entity(K.CONSTRUCTOR, "Plain")
+        assert "c:@FrameGuard" not in _holding(_guard(built)).graph.edges
+
+    def test_a_member_function_does_not_make_a_guard(self) -> None:
+        assert "c:@FrameGuard" not in _holding(_guard(entity(K.CXX_METHOD, "push"))).graph.edges
+
+    def test_a_guard_outside_the_trees_is_not_reached(self) -> None:
+        guard = _guard(entity(K.DESTRUCTOR, "~LocalNameFrame"), at=FakeLocation(OUTSIDE))
+        assert "c:@FrameGuard" not in _holding(guard).graph.edges
+
+    def test_a_member_of_no_class_type_is_not_reached(self) -> None:
+        assert "c:@FrameGuard" not in _holding(None).graph.edges
 
 
 @pytest.mark.unit
