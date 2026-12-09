@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import glob
 import os
 import posixpath
 from concurrent.futures import wait
@@ -10,31 +11,36 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from test_doubles import (
-    BUNDLED,
+    BINDINGS,
+    LIBCLANG,
     RELEASE,
     WORK,
-    FakeConfig,
     FakeIndex,
     FakeLibrary,
     FakePool,
+    Installed,
     MemoryFiles,
+    fake_cindex,
     open_library,
     prototype,
 )
 from test_trees import SHARD_RUN
 
-from assert_cpp_definition_is_used import cli, scanner, shards
+from assert_cpp_definition_is_used import bindings, cli, scanner, shards
 from assert_cpp_definition_is_used.cli import Plan
 from assert_cpp_definition_is_used.scanner import Outcome, Request, Scan, ScanError, Unit
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
     from concurrent.futures import Future
+    from types import ModuleType
 
-    from test_doubles import FakeTranslationUnit
+    from test_doubles import FakeConfig, FakeTranslationUnit
     from test_fixture_types import (
+        BindingsAt,
         DatabaseHolds,
         DatabaseLists,
+        Install,
         LibclangAnswers,
         Parses,
         ReadingRaises,
@@ -51,7 +57,9 @@ if TYPE_CHECKING:
 @pytest.fixture(name="virtual_filesystem", autouse=True)
 def virtual_filesystem_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     path = SimpleNamespace(
+        abspath=lambda name: posixpath.normpath(posixpath.join(WORK, name)),
         basename=posixpath.basename,
+        dirname=posixpath.dirname,
         exists=lambda name: "absent" not in name,
         join=posixpath.join,
         realpath=lambda name: posixpath.normpath(posixpath.join(WORK, name)),
@@ -66,6 +74,7 @@ def virtual_filesystem_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(scanner, "os", system)
     monkeypatch.setattr(cli, "os", system)
+    monkeypatch.setattr(bindings, "os", system)
 
 
 @pytest.fixture(name="fixed_release", autouse=True)
@@ -79,12 +88,6 @@ def memory_files_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     monkeypatch.setattr(scanner, "open", memory.open_file, raising=False)
     monkeypatch.setattr(shards, "open", memory.open_file, raising=False)
     return memory.files
-
-
-@pytest.fixture(name="source_ranges")
-def source_ranges_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
-    ranges = SimpleNamespace(from_locations=lambda start, end: (start, end))
-    monkeypatch.setattr(scanner, "SourceRange", ranges)
 
 
 @pytest.fixture(name="database_holds")
@@ -110,18 +113,42 @@ def reading_raises_fixture(monkeypatch: pytest.MonkeyPatch) -> ReadingRaises:
     return raises
 
 
-@pytest.fixture(name="bundled_libclang")
-def bundled_libclang_fixture(monkeypatch: pytest.MonkeyPatch) -> type[FakeConfig]:
-    monkeypatch.setattr(FakeConfig, "library_file", None)
-    monkeypatch.setattr(FakeConfig, "compatibility_check", True)
-    monkeypatch.setattr(scanner, "Config", FakeConfig)
-    monkeypatch.setattr(scanner, "Library", open_library)
-    return FakeConfig
+@pytest.fixture(name="install")
+def install_fixture(monkeypatch: pytest.MonkeyPatch) -> Install:
+    def installs(
+        files: Iterable[str], links: Mapping[str, str] | None = None, path: Sequence[str] = ()
+    ) -> Installed:
+        installed = Installed(set(files), dict(links or {}), list(path))
+        found = SimpleNamespace(glob=installed.glob, escape=glob.escape)
+        system = SimpleNamespace(modules=installed.modules, path=installed.path)
+        monkeypatch.setattr(bindings, "glob", found)
+        monkeypatch.setattr(bindings, "sys", system)
+        monkeypatch.setattr(bindings.os.path, "realpath", installed.realpath)
+        monkeypatch.setattr(bindings, "SourceFileLoader", installed.loader)
+        monkeypatch.setattr(bindings, "spec_from_file_location", installed.spec)
+        monkeypatch.setattr(bindings, "module_from_spec", installed.module)
+        monkeypatch.setattr(bindings, "import_module", installed.import_module)
+        return installed
+
+    return installs
+
+
+@pytest.fixture(name="bindings_at")
+def bindings_at_fixture(monkeypatch: pytest.MonkeyPatch) -> BindingsAt:
+    def found(folder: str | None) -> type[FakeConfig]:
+        cindex = fake_cindex()
+        finder = SimpleNamespace(find=lambda _requested: folder, use=lambda _folder: cindex)
+        monkeypatch.setattr(scanner, "bindings", finder)
+        monkeypatch.setattr(scanner, "Library", open_library)
+        config: type[FakeConfig] = cindex.Config
+        return config
+
+    return found
 
 
 @pytest.fixture(name="libclang_answers")
 def libclang_answers_fixture(monkeypatch: pytest.MonkeyPatch) -> LibclangAnswers:
-    def answers(template: object, binary: int, unary: int) -> None:
+    def answers(template: object, binary: int, unary: int) -> ModuleType:
         functions = {
             "clang_getSpecializedCursorTemplate": lambda _cursor: template,
             "clang_getCursorBinaryOperatorKind": lambda _cursor: binary,
@@ -130,21 +157,20 @@ def libclang_answers_fixture(monkeypatch: pytest.MonkeyPatch) -> LibclangAnswers
         library = SimpleNamespace(
             CDLL=lambda _path: functions, CFUNCTYPE=prototype, c_int=ctypes.c_int
         )
-        cursors = SimpleNamespace(from_result=lambda result, _function, _arguments: result)
         monkeypatch.setattr(scanner, "ctypes", library)
-        monkeypatch.setattr(scanner, "Cursor", cursors)
+        return fake_cindex()
 
     return answers
 
 
 @pytest.fixture(name="libclang_answers_to_newer_bindings")
 def libclang_answers_to_newer_bindings_fixture(
-    monkeypatch: pytest.MonkeyPatch, libclang_answers: LibclangAnswers
+    libclang_answers: LibclangAnswers,
 ) -> LibclangAnswers:
-    def answers(template: object, binary: int, unary: int) -> None:
-        libclang_answers(template, binary, unary)
-        cursors = SimpleNamespace(from_result=lambda result, _argument: result)
-        monkeypatch.setattr(scanner, "Cursor", cursors)
+    def answers(template: object, binary: int, unary: int) -> ModuleType:
+        cindex = libclang_answers(template, binary, unary)
+        vars(cindex).update(Cursor=SimpleNamespace(from_result=lambda result, _argument: result))
+        return cindex
 
     return answers
 
@@ -152,10 +178,9 @@ def libclang_answers_to_newer_bindings_fixture(
 @pytest.fixture(name="parses")
 def parses_fixture(monkeypatch: pytest.MonkeyPatch) -> Parses:
     def parses(parsed: Mapping[str, FakeTranslationUnit | Exception]) -> None:
-        index = SimpleNamespace(create=lambda: FakeIndex(parsed))
-        monkeypatch.setattr(scanner, "load", lambda requested: requested)
-        monkeypatch.setattr(scanner, "Library", lambda _path: FakeLibrary())
-        monkeypatch.setattr(scanner, "Index", index)
+        cindex = fake_cindex(Index=SimpleNamespace(create=lambda: FakeIndex(parsed)))
+        monkeypatch.setattr(scanner, "bindings", SimpleNamespace(use=lambda _folder: cindex))
+        monkeypatch.setattr(scanner, "Library", lambda _path, _cindex: FakeLibrary())
 
     return parses
 
@@ -206,7 +231,7 @@ def database_lists_fixture(monkeypatch: pytest.MonkeyPatch) -> DatabaseLists:
             return list(units)
 
         monkeypatch.setattr(cli, "read_units", read)
-        monkeypatch.setattr(cli, "load", lambda requested: requested or BUNDLED)
+        monkeypatch.setattr(cli, "load", lambda requested: (requested or LIBCLANG, BINDINGS))
         return reads
 
     return lists
@@ -251,7 +276,8 @@ def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
 def shard_run_fixture(scan_finds: ScanFinds, run_cli: RunCli) -> ShardRun:
     def runs(result: Scan, *flags: str) -> Ran:
         request = Request(
-            libclang=BUNDLED,
+            libclang=LIBCLANG,
+            bindings=BINDINGS,
             trees=(f"{WORK}/src",),
             root_names=("main",),
             root_headers=(),

@@ -24,8 +24,47 @@ program starts?
 pip install assert-cpp-definition-is-used
 ```
 
-The package depends on the `libclang` wheel, which carries a libclang
-shared library and clang's Python bindings.
+The tool parses with libclang and reads what it parsed through clang's
+Python bindings, and the package carries neither. Install an LLVM
+together with the bindings it ships, and name its libclang with
+`--libclang`:
+
+```bash
+# Debian and Ubuntu, from apt.llvm.org
+sudo apt-get install libclang1-23 libclang-common-23-dev python3-clang-23
+assert-cpp-definition-is-used \
+  --libclang /usr/lib/llvm-23/lib/libclang-23.so.1 --build-dir build src
+
+# macOS, from Homebrew
+brew install llvm
+assert-cpp-definition-is-used \
+  --libclang "$(brew --prefix llvm)/lib/libclang.dylib" --build-dir build src
+```
+
+The bindings must come from the same LLVM release as the library. Each
+release of libclang can hand back kinds of node and type that older
+bindings do not know, and the copies of the bindings on PyPI trail
+LLVM's releases, so the tool takes none of them.
+
+### Finding the bindings
+
+The tool looks for a `clang` package holding `cindex.py` in a
+`python3*/*-packages` folder, first in the folder that holds the
+library, then in each folder above it, and then the same way from the
+file the library links to, if it is a link. That finds
+`/usr/lib/python3/dist-packages/clang` for apt.llvm.org's
+`/usr/lib/llvm-23/lib/libclang-23.so.1`, and
+`lib/python3.13/site-packages/clang` inside Homebrew's `llvm`. The
+bindings are plain Python over `ctypes`, so the tool loads them by path
+and they work under any Python it runs on, such as one that
+`actions/setup-python` installs, not just the one they were installed
+for.
+
+When no bindings lie beside the library, the tool takes the `clang`
+package on the Python path. Without `--libclang`, it takes that package
+and the library those bindings load by default. `--verbose` names the
+library and the bindings it used, and a run that finds no bindings exits
+2, saying where it looked.
 
 ## Usage
 
@@ -58,7 +97,7 @@ standard library, is followed but never reported.
 | `--sources TREE` | Parse only units under this tree. Repeatable. Defaults to the trees. |
 | `--root NAME` | A fully qualified function the program is entered through. Repeatable. Defaults to `main`. |
 | `--roots-declared-in HEADER` | Every function this header declares is a root. Repeatable. |
-| `--libclang PATH` | The libclang shared library to parse with. |
+| `--libclang PATH` | The libclang shared library to parse with. The Python bindings its LLVM ships are loaded from beside it. See [Finding the bindings](#finding-the-bindings). |
 | `--jobs N` | How many units are parsed at once. Defaults to the processors. |
 | `--exclude PATTERNS` | Comma-separated globs. A matching source is not parsed, and a definition in a matching file is not reported. |
 | `--shard INDEX/COUNT` | Parse only one slice of the units: sorted by path, every COUNTth from the INDEXth on. Needs `--save`. See [Splitting a run into shards](#splitting-a-run-into-shards). |
@@ -76,7 +115,7 @@ standard library, is followed but never reported.
 | --- | --- |
 | 0 | Nothing is dead, or a shard saved its scan |
 | 1 | Something is dead |
-| 2 | The build directory or its `compile_commands.json` is missing or unreadable, a unit failed to parse or its syntax tree could not be read, libclang could not be loaded, a `--root` or `--roots-declared-in` named nothing, or a saved scan could not be written, read or merged with the others |
+| 2 | The build directory or its `compile_commands.json` is missing or unreadable, a unit failed to parse or its syntax tree could not be read, libclang or its Python bindings could not be found or loaded, a `--root` or `--roots-declared-in` named nothing, or a saved scan could not be written, read or merged with the others |
 
 ### Output
 
@@ -97,7 +136,8 @@ line as soon as it is written, so a CI log shows the run while it goes:
 Reading 2 translation unit(s) from build/compile_commands.json.
 Checking definitions under: src
 Roots: main
-Libclang: /usr/lib/llvm-18/lib/libclang.so.1
+Libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
+Bindings: /usr/lib/python3/dist-packages/clang
 Jobs: 2
 
 Parsing [1/2]: src/main.cpp
@@ -137,14 +177,14 @@ it found, and one last run merges the saved scans and reports.
 ```bash
 # On each of 4 machines, with INDEX from 1 to 4
 assert-cpp-definition-is-used --build-dir build \
-  --libclang /usr/lib/llvm-18/lib/libclang.so.1 \
+  --libclang /usr/lib/llvm-23/lib/libclang-23.so.1 \
   --roots-declared-in include/vpi_user.h \
   --shard "$INDEX/4" --save "scan-$INDEX.json" \
   src
 
 # Once all 4 have saved their scans, on any one machine
 assert-cpp-definition-is-used \
-  --libclang /usr/lib/llvm-18/lib/libclang.so.1 \
+  --libclang /usr/lib/llvm-23/lib/libclang-23.so.1 \
   --roots-declared-in include/vpi_user.h \
   src --merge scan-*.json
 ```
@@ -178,30 +218,26 @@ another path is refused, since its trees differ.
 
 ## Parsing with the build's clang
 
-The bundled libclang carries none of clang's own headers, such as
-`stddef.h` and `stdarg.h`, so a unit that includes the standard library
-may fail to parse with it. Point `--libclang` at the libclang of an
-installed LLVM, which finds its headers beside itself:
+libclang finds clang's own headers, such as `stddef.h` and `stdarg.h`,
+beside itself, and a unit that includes the standard library needs
+them: install them with the library, as `libclang-common-23-dev` does on
+Debian and Ubuntu. Homebrew's `llvm` carries them already.
 
-```bash
-assert-cpp-definition-is-used --build-dir build \
-  --libclang /usr/lib/llvm-18/lib/libclang.so.1 src
-```
-
-Using the same version as the compiler in `compile_commands.json` also
-keeps the parse from tripping over flags or language features the bundled
-version does not know. A unit that does not parse is an error, not a
+Using the same LLVM release as the compiler in `compile_commands.json`
+keeps the parse from tripping over flags or language features an older
+libclang does not know. A unit that does not parse is an error, not a
 skipped file, because whatever it alone uses would be reported as dead.
 
-The bundled Python bindings do not list every kind of node libclang can
-hand back: they miss the `flag_enum` attribute, which standard library
-headers use, and every kind added after LLVM 18. A node of a kind they do
-not list is searched for references inside a definition and passed over
-outside one, as an unexposed node is.
+Bindings older than the library, such as ones taken from the Python path
+when none lie beside it, do not list every kind of node and type the
+library can hand back. A node of a kind they do not list is searched for
+references inside a definition and passed over outside one, as an
+unexposed node is, and a type of a kind they do not list is taken to
+depend on no template parameter.
 
-Each release is tested with LLVM 22's libclang, through the bundled
-bindings and through LLVM 22's own, apt.llvm.org's `python3-clang-22`,
-put ahead of them on `PYTHONPATH`.
+Each release is tested with the libclang of LLVM 22 and of LLVM 23, each
+through its own bindings, apt.llvm.org's `python3-clang-22` and
+`python3-clang-23`, under a Python that `actions/setup-python` installs.
 
 ## What a definition is
 
@@ -299,12 +335,23 @@ Warning: falling back to every entity named start: src/launch.h:3:46
 
 ## GitHub Actions
 
+Install an LLVM with its bindings first, for example from apt.llvm.org,
+whose repository its `llvm.sh` script adds:
+
+```yaml
+- name: Install LLVM 23 with its Python bindings
+  run: |
+    wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23
+    sudo apt-get install --yes \
+      libclang1-23 libclang-common-23-dev python3-clang-23
+```
+
 ```yaml
 - name: Assert every definition is reached from a root
   uses: 10U-Labs/assert-cpp-definition-is-used@latest
   with:
     build-dir: build
-    libclang: /usr/lib/llvm-18/lib/libclang.so.1
+    libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
     roots-declared-in: include/vpi_user.h include/svdpi.h
     trees: src
     verbose: true
@@ -317,7 +364,7 @@ Over shared test code, where the test programs are the program:
   uses: 10U-Labs/assert-cpp-definition-is-used@latest
   with:
     build-dir: build
-    libclang: /usr/lib/llvm-18/lib/libclang.so.1
+    libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
     sources: test lib/cpp
     trees: lib/cpp
 ```
@@ -331,7 +378,7 @@ example as an artifact:
   uses: 10U-Labs/assert-cpp-definition-is-used@latest
   with:
     build-dir: build
-    libclang: /usr/lib/llvm-18/lib/libclang.so.1
+    libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
     save: scan-${{ matrix.shard }}.json
     shard: ${{ matrix.shard }}/20
     trees: src
@@ -341,7 +388,7 @@ example as an artifact:
 - name: Report on the merged shards
   uses: 10U-Labs/assert-cpp-definition-is-used@latest
   with:
-    libclang: /usr/lib/llvm-18/lib/libclang.so.1
+    libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
     merge: scan-*.json
     trees: src
 ```

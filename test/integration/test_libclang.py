@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from test_trees import BROKEN, CLEAN, COROUTINE, FLAG_ENUM, MISSING_UNIT, ROOTS, RUN, WIDE
+from test_trees import BROKEN, CLEAN, COROUTINE, FLAG_ENUM, MISSING_UNIT, ROOTS, RUN, SUGAR, WIDE
 
-from assert_cpp_definition_is_used.cli import EXIT_ERROR
+from assert_cpp_definition_is_used.bindings import MODULE
+from assert_cpp_definition_is_used.cli import EXIT_ERROR, EXIT_SUCCESS
 from assert_cpp_definition_is_used.scanner import ScanError, load
 
 if TYPE_CHECKING:
@@ -67,18 +69,35 @@ def _kind_of(result: Scan, name: str) -> str:
 
 @pytest.mark.integration
 class TestLoad:
-    def test_finds_the_bundled_library(self) -> None:
-        assert "libclang" in os.path.basename(load(None))
+    def test_keeps_the_named_library(self, libclang: str) -> None:
+        assert load(libclang)[0] == libclang
 
-    def test_keeps_a_named_library(self) -> None:
-        bundled = load(None)
-        assert load(bundled) == bundled
+    def test_loads_the_bindings_it_names(self, libclang: str) -> None:
+        folder = load(libclang)[1]
+        assert sys.modules[MODULE].__file__ == os.path.join(folder, "cindex.py")
 
-    def test_a_file_that_is_no_library_is_an_error(self, tmp_path: Path) -> None:
-        fake = tmp_path / "libclang.so"
-        fake.write_text("not a library\n", encoding="utf-8")
+    def test_takes_the_bindings_beside_the_library_over_the_python_path(
+        self, libclang: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        decoy = tmp_path / "clang"
+        decoy.mkdir()
+        (decoy / "cindex.py").write_text("", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        assert load(libclang)[1] != str(decoy)
+
+    def test_a_file_that_is_no_library_is_an_error(
+        self, libclang: str, not_a_library: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sys, "path", [os.path.dirname(load(libclang)[1])])
         with pytest.raises(ScanError, match="as libclang"):
-            load(str(fake))
+            load(not_a_library)
+
+    def test_no_bindings_beside_the_library_or_on_the_python_path_is_an_error(
+        self, not_a_library: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sys, "path", [])
+        with pytest.raises(ScanError, match="^Cannot find clang's Python bindings beside "):
+            load(not_a_library)
 
 
 @pytest.mark.integration
@@ -150,11 +169,23 @@ class TestScanOfOtherSamples:
 
 @pytest.mark.integration
 class TestBindings:
+    def test_their_own_walk_a_sum_with_a_sizeof(self, exit_code_of: ExitCodeOf) -> None:
+        assert exit_code_of(SUGAR, IN_PROCESS) == EXIT_SUCCESS
+
+    @pytest.mark.usefixtures("bindings_without_new_kinds")
     def test_a_node_of_a_kind_they_do_not_list_is_walked_past(self, scan_of: ScanOf) -> None:
         assert _dead_names(scan_of(FLAG_ENUM, 1, ())) == {"Flags::B"}
 
-    @pytest.mark.usefixtures("newer_bindings")
-    def test_ones_that_pass_from_result_a_cursor_report_the_same(self, scan_of: ScanOf) -> None:
+    @pytest.mark.usefixtures("bindings_without_new_kinds")
+    def test_a_type_of_a_kind_they_do_not_list_is_walked_past(
+        self, exit_code_of: ExitCodeOf
+    ) -> None:
+        assert exit_code_of(SUGAR, IN_PROCESS) == EXIT_SUCCESS
+
+    @pytest.mark.usefixtures("other_from_result")
+    def test_ones_taking_the_other_form_of_from_result_report_the_same(
+        self, scan_of: ScanOf
+    ) -> None:
         assert _dead_names(scan_of(WIDE, 1, ())) == WIDE_DEAD
 
     @pytest.mark.usefixtures("unknown_bindings")

@@ -31,7 +31,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--libclang",
         default=None,
-        help="Run the end-to-end tests with this libclang in place of the bundled one.",
+        help=(
+            "The libclang the integration and end-to-end tests parse with, from an LLVM "
+            "installed with its Python bindings."
+        ),
     )
 
 
@@ -41,15 +44,28 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "e2e: end-to-end tests")
 
 
+@pytest.fixture(name="libclang")
+def libclang_fixture(request: pytest.FixtureRequest) -> str:
+    chosen = request.config.getoption("libclang")
+    if chosen is None:
+        pytest.fail("name the libclang to parse with: pytest --libclang PATH")
+    return str(chosen)
+
+
+@pytest.fixture(name="libclang_flags")
+def libclang_flags_fixture() -> list[str]:
+    return []
+
+
 @pytest.fixture(name="run_cli")
-def run_cli_fixture() -> RunCli:
+def run_cli_fixture(libclang_flags: list[str]) -> RunCli:
     def runner(args: list[str]) -> tuple[int, str, str]:
         stdout = io.StringIO()
         stderr = io.StringIO()
         exit_code = 0
         with redirect_stdout(stdout), redirect_stderr(stderr):
             try:
-                main(args)
+                main([*libclang_flags, *args])
             except SystemExit as exit_request:
                 exit_code = int(exit_request.code) if exit_request.code is not None else 0
         return exit_code, stdout.getvalue(), stderr.getvalue()

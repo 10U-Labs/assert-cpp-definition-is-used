@@ -10,23 +10,16 @@ if TYPE_CHECKING:
     from test_fixture_types import RunCli
 
 
-@pytest.fixture(name="chosen_libclang")
-def chosen_libclang_fixture(request: pytest.FixtureRequest) -> list[str]:
-    libclang = request.config.getoption("libclang")
-    return [] if libclang is None else ["--libclang", str(libclang)]
-
-
-@pytest.fixture(name="standard_headers")
-def standard_headers_fixture(chosen_libclang: list[str]) -> None:
-    if not chosen_libclang:
-        pytest.skip("the bundled libclang carries no standard library headers")
+@pytest.fixture(name="libclang_flags")
+def libclang_flags_fixture(libclang: str) -> list[str]:
+    return ["--libclang", libclang]
 
 
 @pytest.fixture(name="run_cli")
-def run_cli_fixture(chosen_libclang: list[str]) -> RunCli:
+def run_cli_fixture(libclang_flags: list[str]) -> RunCli:
     def runner(args: list[str]) -> tuple[int, str, str]:
         result = subprocess.run(
-            [sys.executable, "-m", "assert_cpp_definition_is_used", *args, *chosen_libclang],
+            [sys.executable, "-m", "assert_cpp_definition_is_used", *libclang_flags, *args],
             capture_output=True,
             text=True,
             check=False,

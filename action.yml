@@ -19,7 +19,7 @@ inputs:
     description: How many translation units are parsed at once
     required: false
   libclang:
-    description: The libclang shared library to parse with
+    description: The libclang to parse with, its Python bindings beside it
     required: false
   merge:
     description: Saved scans to merge and report on (space-separated, globs)

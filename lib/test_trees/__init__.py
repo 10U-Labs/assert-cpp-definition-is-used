@@ -23,6 +23,7 @@ BINDING = {"src/main.cpp": "binding/main.cpp"}
 GUARD = {"include/clock.h": "guard/clock.h", "src/main.cpp": "guard/main.cpp"}
 KINDS = {"src/main.cpp": "kinds/main.cpp"}
 FLAG_ENUM = {"src/main.cpp": "flag_enum/main.cpp"}
+SUGAR = {"src/main.cpp": "sugar/main.cpp"}
 ROOTS = {
     "include/api.h": "roots/api.h",
     "include/empty.h": "roots/empty.h",

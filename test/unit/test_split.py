@@ -4,7 +4,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 import pytest
-from test_doubles import BUNDLED
+from test_doubles import BINDINGS, LIBCLANG
 from test_trees import RUN, SHARD_FILE
 
 from assert_cpp_definition_is_used.cli import (
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 DEAD = Definition(path="/elsewhere/a.cpp", line=3, column=6, kind="function", name="ping")
 UNITS = [Unit(path=f"/work/src/{name}.cpp", arguments=()) for name in ("a", "b", "c")]
-REQUEST = Request(BUNDLED, ("/work/src",), ("main",), (), ())
+REQUEST = Request(LIBCLANG, BINDINGS, ("/work/src",), ("main",), (), ())
 ROOTED = Scan(
     graph=Graph(edges={"c:@main": {"c:@ping"}}),
     roots=Roots(named={"main": {"c:@main"}}),
@@ -102,11 +102,11 @@ class TestSettings:
     def test_resolve_the_sources(self) -> None:
         assert settings(_args("--sources", "test", "src"))["--sources"] == ["/work/test"]
 
-    def test_name_no_libclang_when_bundled(self) -> None:
+    def test_name_no_libclang_when_none_is_given(self) -> None:
         assert not settings(_args("src"))["--libclang"]
 
     def test_name_a_libclang_as_given(self) -> None:
-        assert settings(_args("--libclang", BUNDLED, "src"))["--libclang"] == [BUNDLED]
+        assert settings(_args("--libclang", LIBCLANG, "src"))["--libclang"] == [LIBCLANG]
 
 
 @pytest.mark.unit

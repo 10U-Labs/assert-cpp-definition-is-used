@@ -3,9 +3,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from clang.cindex import CursorKind, Diagnostic, TranslationUnitLoadError, TypeKind
 from test_doubles import (
+    BINDINGS,
+    ERROR,
+    FATAL,
     SOURCE,
+    TK,
+    WARNING,
     BrokenCursor,
     FakeCursor,
     FakeDiagnostic,
@@ -14,6 +18,8 @@ from test_doubles import (
     FakeLocation,
     FakeType,
     FakeTypes,
+    K,
+    LoadFailure,
     Methods,
     Redeclarations,
     entity,
@@ -38,19 +44,19 @@ if TYPE_CHECKING:
 
     from assert_cpp_definition_is_used.scanner import Library, Scan
 
-K = CursorKind
-
 HEADER = "/work/src/api.h"
 OUTSIDE = "/work/include/outside.h"
 REQUEST = Request(
     libclang="libclang.so",
+    bindings=BINDINGS,
     trees=("/work/src",),
     root_names=("main", "app::run"),
     root_headers=(HEADER,),
     exclude=("*.pb.cc",),
 )
 UNIT = Unit(path=SOURCE, arguments=())
-DEPENDENT = FakeTypes(type=FakeType(TypeKind.DEPENDENT))
+DEPENDENT = FakeTypes(type=FakeType(TK.DEPENDENT))
+UNLISTED_TYPE = FakeTypes(type=FakeType(None))
 RANGE_FALLBACKS = {"begin", "end", "operator!=", "operator*", "operator++", "operator=="}
 AWAITED = {"c:@await_ready", "c:@await_resume", "c:@await_suspend"}
 BROKEN_WALK = "^src/main.cpp: cannot walk: RuntimeError: the walk broke$"
@@ -222,19 +228,19 @@ def _with_error(severity: int, where: FakeLocation, *top: FakeCursor) -> FakeTra
 @pytest.mark.unit
 class TestParsing:
     def test_a_unit_libclang_cannot_parse_is_an_error(self) -> None:
-        failure = TranslationUnitLoadError("Error parsing translation unit.")
+        failure = LoadFailure("Error parsing translation unit.")
         assert _parsed(failure).errors == [
             "src/main.cpp: cannot parse: Error parsing translation unit."
         ]
 
     def test_an_error_is_placed_where_libclang_puts_it(self) -> None:
-        unit = _with_error(Diagnostic.Error, FakeLocation("/work/include/coro.h", 3, 4))
+        unit = _with_error(ERROR, FakeLocation("/work/include/coro.h", 3, 4))
         assert _parsed(unit).errors == [
             "include/coro.h:3:4: use of undeclared identifier 'missing'"
         ]
 
     def test_an_error_with_no_file_is_placed_at_the_unit(self) -> None:
-        unit = _with_error(Diagnostic.Fatal, FakeLocation(None, 0, 0))
+        unit = _with_error(FATAL, FakeLocation(None, 0, 0))
         assert _parsed(unit).errors == ["src/main.cpp:0:0: use of undeclared identifier 'missing'"]
 
     def test_a_walk_that_breaks_names_the_unit(self) -> None:
@@ -242,15 +248,15 @@ class TestParsing:
             _parsed(translation_unit(BrokenCursor(K.NAMESPACE)))
 
     def test_a_warning_is_no_error(self) -> None:
-        assert not _parsed(_with_error(Diagnostic.Warning, FakeLocation())).errors
+        assert not _parsed(_with_error(WARNING, FakeLocation())).errors
 
     def test_a_unit_with_an_error_is_not_walked(self) -> None:
         ping = entity(K.FUNCTION_DECL, "ping", definition=True)
-        assert not _parsed(_with_error(Diagnostic.Error, FakeLocation(), ping)).definitions
+        assert not _parsed(_with_error(ERROR, FakeLocation(), ping)).definitions
 
     def test_a_unit_with_only_a_warning_is_walked(self) -> None:
         ping = entity(K.FUNCTION_DECL, "ping", definition=True)
-        unit = _with_error(Diagnostic.Warning, FakeLocation(), ping)
+        unit = _with_error(WARNING, FakeLocation(), ping)
         assert "c:@ping" in _parsed(unit).definitions
 
 
@@ -422,7 +428,6 @@ class TestRoots:
 
 
 @pytest.mark.unit
-@pytest.mark.usefixtures("source_ranges")
 class TestInitializers:
     def test_a_variable_initialized_by_a_call_is_a_root(self) -> None:
         call = reference(K.CALL_EXPR, entity(K.FUNCTION_DECL, "compute"))
@@ -583,6 +588,15 @@ class TestDependentNames:
     def test_an_operator_libclang_cannot_name_does_not_fall_back(self) -> None:
         assert not _in_ping(reference(K.BINARY_OPERATOR, None, types=DEPENDENT)).graph.fallbacks
 
+    def test_an_operator_on_a_type_they_do_not_list_does_not_fall_back(self) -> None:
+        plus = reference(K.BINARY_OPERATOR, None, types=UNLISTED_TYPE)
+        library = FakeLibrary(operators={plus: "operator+"})
+        assert not _in_ping(plus, library=library).graph.fallbacks
+
+    def test_an_operator_on_a_type_they_do_not_list_is_searched(self) -> None:
+        plus = reference(K.BINARY_OPERATOR, None, reference(K.CALL_EXPR, PONG), types=UNLISTED_TYPE)
+        assert _in_ping(plus).graph.edges["c:@ping"] == {"c:@pong"}
+
     def test_an_operator_on_known_types_does_not_fall_back(self) -> None:
         plus = reference(K.BINARY_OPERATOR, None)
         library = FakeLibrary(operators={plus: "operator+"})
@@ -614,11 +628,14 @@ class TestRangeFor:
         assert _looping_over(bag).graph.fallbacks == {"c:@ping": RANGE_FALLBACKS}
 
     def test_a_dependent_range_falls_back_on_the_names_a_loop_needs(self) -> None:
-        dependent = FakeType(TypeKind.DEPENDENT)
+        dependent = FakeType(TK.DEPENDENT)
         assert _looping_over(dependent).graph.fallbacks == {"c:@ping": RANGE_FALLBACKS}
 
     def test_an_array_neither_reaches_nor_falls_back(self) -> None:
-        assert not _looping_over(FakeType(TypeKind.CONSTANTARRAY)).graph.fallbacks
+        assert not _looping_over(FakeType(TK.CONSTANTARRAY)).graph.fallbacks
+
+    def test_a_range_of_a_type_they_do_not_list_does_not_fall_back(self) -> None:
+        assert not _looping_over(FakeType(None)).graph.fallbacks
 
     def test_an_instantiation_reaches_the_members_of_its_template(self) -> None:
         assert "c:@begin" in _looping_over_an_instance_of(VECTOR).graph.edges["c:@ping"]
@@ -654,7 +671,7 @@ class TestStructuredBindings:
         assert BOUND <= _binding(FakeType(declaration=ENTRY), attribute).graph.edges["c:@ping"]
 
     def test_a_binding_to_an_array_reaches_nothing(self) -> None:
-        assert "c:@ping" not in _binding(FakeType(TypeKind.CONSTANTARRAY)).graph.edges
+        assert "c:@ping" not in _binding(FakeType(TK.CONSTANTARRAY)).graph.edges
 
     def test_an_unexposed_declaration_with_no_bindings_reaches_nothing(self) -> None:
         held = reference(K.UNEXPOSED_EXPR, None, types=FakeTypes(type=FakeType(declaration=ENTRY)))

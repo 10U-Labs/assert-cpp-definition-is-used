@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import fnmatch
 import io
+import posixpath
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from clang.cindex import CursorKind, TypeKind
-
+from assert_cpp_definition_is_used.bindings import MODULE, PACKAGE
 from assert_cpp_definition_is_used.scanner import Progress, ScanError
 
 if TYPE_CHECKING:
@@ -17,11 +18,43 @@ if TYPE_CHECKING:
 
 WORK = "/work"
 SOURCE = "/work/src/main.cpp"
-BUNDLED = "/bundled/libclang.so"
+LIBCLANG = "/usr/lib/llvm-23/lib/libclang-23.so.1"
+BINDINGS = "/usr/lib/python3/dist-packages/clang"
 NOT_A_LIBRARY = "/work/notes.txt"
 TOO_OLD = "/opt/libclang-3.so"
 RELEASE = "1.0"
 UNLISTED_KIND = 437
+UNLISTED_TYPE_KIND = 182
+WARNING = 2
+ERROR = 3
+FATAL = 4
+
+
+@dataclass(frozen=True)
+class FakeKind:
+    name: str
+
+
+@dataclass(frozen=True)
+class Kinds:
+    def __getattr__(self, name: str) -> FakeKind:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return FakeKind(name)
+
+
+K = Kinds()
+TK = Kinds()
+
+
+def _listed(kind: FakeKind | None, number: int) -> FakeKind:
+    if kind is None:
+        raise ValueError(f"Unknown template argument kind {number}")
+    return kind
+
+
+class LoadFailure(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -38,8 +71,12 @@ class FakeToken:
 
 @dataclass(eq=False)
 class FakeType:
-    kind: TypeKind = TypeKind.RECORD
+    listed: FakeKind | None = TK.RECORD
     declaration: FakeCursor | None = None
+
+    @property
+    def kind(self) -> FakeKind:
+        return _listed(self.listed, UNLISTED_TYPE_KIND)
 
     def get_canonical(self) -> FakeType:
         return self
@@ -81,7 +118,7 @@ class Facts:
 
 @dataclass(eq=False)
 class FakeCursor:
-    listed: CursorKind | None
+    listed: FakeKind | None
     spelling: str = ""
     usr: str = ""
     location: FakeLocation = field(default_factory=FakeLocation)
@@ -95,10 +132,8 @@ class FakeCursor:
                 child.parent = self
 
     @property
-    def kind(self) -> CursorKind:
-        if self.listed is None:
-            raise ValueError(f"Unknown template argument kind {UNLISTED_KIND}")
-        return self.listed
+    def kind(self) -> FakeKind:
+        return _listed(self.listed, UNLISTED_KIND)
 
     @property
     def semantic_parent(self) -> FakeCursor:
@@ -162,7 +197,7 @@ class FakeCursor:
             yield from child.walk_preorder()
 
 
-TOP = FakeCursor(CursorKind.TRANSLATION_UNIT)
+TOP = FakeCursor(K.TRANSLATION_UNIT)
 
 
 class BrokenCursor(FakeCursor):
@@ -202,12 +237,18 @@ class FakeIndex:
 class FakeLibrary:
     templates: dict[FakeCursor, FakeCursor] = field(default_factory=dict)
     operators: dict[FakeCursor, str] = field(default_factory=dict)
+    failure: ClassVar[type[Exception]] = LoadFailure
 
     def specialized(self, cursor: FakeCursor) -> FakeCursor | None:
         return self.templates.get(cursor)
 
     def operator(self, cursor: FakeCursor) -> str | None:
         return self.operators.get(cursor)
+
+    def between(
+        self, start: FakeLocation, end: FakeLocation
+    ) -> tuple[FakeLocation, FakeLocation]:
+        return (start, end)
 
 
 @dataclass
@@ -216,7 +257,63 @@ class FakeConfig:
     compatibility_check: ClassVar[bool] = True
 
     def get_filename(self) -> str:
-        return BUNDLED
+        return LIBCLANG
+
+
+def fake_cindex(**parts: object) -> ModuleType:
+    module = ModuleType(MODULE)
+    vars(module).update(
+        Config=type("Config", (FakeConfig,), {}),
+        Cursor=SimpleNamespace(from_result=lambda result, _function, _arguments: result),
+        SourceRange=SimpleNamespace(from_locations=lambda start, end: (start, end)),
+        TranslationUnitLoadError=LoadFailure,
+    )
+    vars(module).update(parts)
+    return module
+
+
+@dataclass
+class FakeLoader:
+    executed: list[str]
+    name: str
+    path: str
+
+    def exec_module(self, _module: ModuleType) -> None:
+        self.executed.append(self.path)
+
+
+@dataclass
+class Installed:
+    files: set[str]
+    links: dict[str, str]
+    path: list[str]
+    modules: dict[str, ModuleType] = field(default_factory=dict)
+    executed: list[str] = field(default_factory=list)
+
+    def glob(self, pattern: str) -> list[str]:
+        return fnmatch.filter(sorted(self.files), pattern)
+
+    def realpath(self, name: str) -> str:
+        absolute = posixpath.normpath(posixpath.join(WORK, name))
+        return self.links.get(absolute, absolute)
+
+    def loader(self, name: str, path: str) -> FakeLoader:
+        return FakeLoader(self.executed, name, path)
+
+    def spec(self, name: str, path: str, **options: Any) -> SimpleNamespace:
+        return SimpleNamespace(name=name, origin=path, **options)
+
+    def module(self, spec: SimpleNamespace) -> ModuleType:
+        module = ModuleType(spec.name)
+        vars(module).update(__file__=spec.origin, __path__=spec.submodule_search_locations)
+        return module
+
+    def import_module(self, name: str) -> ModuleType:
+        module = ModuleType(name)
+        folder = self.modules[PACKAGE].__path__[0]
+        vars(module).update(__file__=posixpath.join(folder, "cindex.py"))
+        self.modules[name] = module
+        return module
 
 
 @dataclass
@@ -281,7 +378,7 @@ class MemoryFiles:
         return io.StringIO(self.files[path])
 
 
-def open_library(path: str) -> None:
+def open_library(path: str, _cindex: ModuleType) -> None:
     if path == NOT_A_LIBRARY:
         raise OSError(f"dlopen({path}): not a shared library")
     if path == TOO_OLD:
@@ -293,7 +390,7 @@ def prototype(*_types: object) -> Callable[[tuple[str, Mapping[str, Any]]], Any]
 
 
 def entity(
-    kind: CursorKind,
+    kind: FakeKind,
     spelling: str,
     *children: FakeCursor,
     usr: str | None = None,
@@ -311,7 +408,7 @@ def entity(
 
 
 def reference(
-    kind: CursorKind,
+    kind: FakeKind,
     target: FakeCursor | None,
     *children: FakeCursor,
     spelling: str = "",
@@ -334,5 +431,5 @@ def unlisted(*children: FakeCursor, spelling: str = "") -> FakeCursor:
 def translation_unit(
     *top: FakeCursor, diagnostics: tuple[FakeDiagnostic, ...] = ()
 ) -> FakeTranslationUnit:
-    root = FakeCursor(CursorKind.TRANSLATION_UNIT, children=list(top))
+    root = FakeCursor(K.TRANSLATION_UNIT, children=list(top))
     return FakeTranslationUnit(root, diagnostics)

@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
-from test_doubles import BUNDLED
+from test_doubles import BINDINGS, LIBCLANG
 from test_trees import RUN
 
 from assert_cpp_definition_is_used.cli import (
@@ -62,6 +62,7 @@ def _args(*argv: str) -> argparse.Namespace:
 
 REQUEST = Request(
     libclang="libclang.so",
+    bindings="/opt/clang",
     trees=("/elsewhere/src",),
     root_names=("main",),
     root_headers=(),
@@ -175,12 +176,15 @@ class TestPrepare:
         trees = _prepared(database_lists, "src", "include").request.trees
         assert trees == ("/work/src", "/work/include")
 
-    def test_uses_the_bundled_libclang(self, database_lists: DatabaseLists) -> None:
-        assert _prepared(database_lists, "src").request.libclang == BUNDLED
+    def test_uses_the_libclang_the_bindings_load(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").request.libclang == LIBCLANG
 
     def test_uses_a_named_libclang(self, database_lists: DatabaseLists) -> None:
         plan = _prepared(database_lists, "--libclang", "/opt/libclang.so", "src")
         assert plan.request.libclang == "/opt/libclang.so"
+
+    def test_carries_the_bindings_it_found(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").request.bindings == BINDINGS
 
     def test_roots_main_by_default(self, database_lists: DatabaseLists) -> None:
         assert _prepared(database_lists, "src").request.root_names == ("main",)
@@ -262,6 +266,10 @@ class TestOutput:
     def test_announce_names_the_libclang(self, capsys: pytest.CaptureFixture[str]) -> None:
         announce(_plan(), 1)
         assert "Libclang: libclang.so\n" in _printed(capsys)
+
+    def test_announce_names_the_bindings(self, capsys: pytest.CaptureFixture[str]) -> None:
+        announce(_plan(), 1)
+        assert "Bindings: /opt/clang\n" in _printed(capsys)
 
     def test_announce_counts_no_more_jobs_than_units(
         self, capsys: pytest.CaptureFixture[str]

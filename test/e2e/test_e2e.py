@@ -12,6 +12,7 @@ from test_trees import (
     POOL_RUN,
     RUN,
     STANDARD,
+    SUGAR,
     VECTOR_LOOP,
     WIDE,
 )
@@ -58,22 +59,23 @@ class TestTheCommandAsAStep:
         complained = stderr_of(WIDE, ["--verbose", *POOL_RUN])
         assert "Warning: falling back to every entity named begin: src/main.cpp:117:3" in complained
 
-    @pytest.mark.usefixtures("standard_headers")
+    def test_a_sum_with_a_sizeof_passes_the_step(self, exit_code_of: ExitCodeOf) -> None:
+        assert exit_code_of(SUGAR, RUN) == 0
+
     def test_a_program_using_the_standard_library_is_checked(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(STANDARD, RUN) == STANDARD_FINDINGS
 
-    @pytest.mark.usefixtures("standard_headers")
     def test_a_loop_over_a_vector_redeclared_by_format_falls_back_nowhere(
         self, stderr_of: StderrOf
     ) -> None:
         assert not stderr_of(VECTOR_LOOP, ["--verbose", *RUN])
 
     def test_the_console_script_is_installed(
-        self, write_tree: WriteTree, chosen_libclang: list[str]
+        self, write_tree: WriteTree, libclang_flags: list[str]
     ) -> None:
         write_tree(MUTUAL)
         result = subprocess.run(
-            ["assert-cpp-definition-is-used", *RUN, *chosen_libclang],
+            ["assert-cpp-definition-is-used", *libclang_flags, *RUN],
             capture_output=True,
             text=True,
             check=False,

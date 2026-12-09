@@ -3,13 +3,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from clang.cindex import CursorKind, TranslationUnitLoadError
 from test_doubles import (
-    BUNDLED,
+    BINDINGS,
+    LIBCLANG,
     NOT_A_LIBRARY,
     TOO_OLD,
     FakeCursor,
     FakeLocation,
+    K,
+    LoadFailure,
     Recorder,
     entity,
     translation_unit,
@@ -39,8 +41,14 @@ from assert_cpp_definition_is_used.scanner import (
 
 if TYPE_CHECKING:
     from clang.cindex import Cursor
-    from test_doubles import FakeConfig, FakePool
-    from test_fixture_types import DatabaseHolds, LibclangAnswers, Parses, ReadingRaises
+    from test_doubles import FakePool
+    from test_fixture_types import (
+        BindingsAt,
+        DatabaseHolds,
+        LibclangAnswers,
+        Parses,
+        ReadingRaises,
+    )
 
 SOURCE = "/work/src/a.cpp"
 SOURCES = ["/work/src"]
@@ -56,11 +64,13 @@ B_COMMAND = {
     "command": "c++ -std=c++20 -Iinclude -c src/b.cpp -o b.o",
 }
 LISTED = [B_COMMAND, A_FIRST, A_AGAIN]
-TEMPLATE = entity(CursorKind.CLASS_TEMPLATE, "Box")
-INCREMENT = FakeCursor(CursorKind.UNARY_OPERATOR)
-PLUS = FakeCursor(CursorKind.BINARY_OPERATOR)
+TEMPLATE = entity(K.CLASS_TEMPLATE, "Box")
+INCREMENT = FakeCursor(K.UNARY_OPERATOR)
+PLUS = FakeCursor(K.BINARY_OPERATOR)
+NAMED = "/opt/llvm/lib/libclang.so"
 REQUEST = Request(
-    libclang=BUNDLED,
+    libclang=LIBCLANG,
+    bindings=BINDINGS,
     trees=("/work/src",),
     root_names=("main",),
     root_headers=(),
@@ -331,33 +341,51 @@ class TestUnresolvedName:
 
 
 @pytest.mark.unit
-@pytest.mark.usefixtures("bundled_libclang")
 class TestLoad:
-    def test_finds_the_bundled_library(self) -> None:
-        assert load(None) == BUNDLED
+    def test_uses_the_library_the_bindings_load_by_default(self, bindings_at: BindingsAt) -> None:
+        bindings_at(BINDINGS)
+        assert load(None) == (LIBCLANG, BINDINGS)
 
-    def test_keeps_a_named_library(self) -> None:
-        assert load("/opt/libclang.so") == "/opt/libclang.so"
+    def test_keeps_a_named_library(self, bindings_at: BindingsAt) -> None:
+        bindings_at(BINDINGS)
+        assert load(NAMED) == (NAMED, BINDINGS)
 
-    def test_points_the_bindings_at_the_library(
-        self, bundled_libclang: type[FakeConfig]
-    ) -> None:
-        load("/opt/libclang.so")
-        assert bundled_libclang.library_file == "/opt/libclang.so"
+    def test_points_the_bindings_at_the_library(self, bindings_at: BindingsAt) -> None:
+        config = bindings_at(BINDINGS)
+        load(NAMED)
+        assert config.library_file == NAMED
 
-    def test_skips_the_version_check_of_the_bindings(
-        self, bundled_libclang: type[FakeConfig]
-    ) -> None:
+    def test_skips_the_version_check_of_the_bindings(self, bindings_at: BindingsAt) -> None:
+        config = bindings_at(BINDINGS)
         load(None)
-        assert bundled_libclang.compatibility_check is False
+        assert config.compatibility_check is False
 
-    def test_a_file_that_is_no_library_is_an_error(self) -> None:
+    def test_a_file_that_is_no_library_is_an_error(self, bindings_at: BindingsAt) -> None:
+        bindings_at(BINDINGS)
         with pytest.raises(ScanError, match=f"Cannot use {NOT_A_LIBRARY} as libclang"):
             load(NOT_A_LIBRARY)
 
-    def test_a_library_missing_a_function_is_an_error(self) -> None:
+    def test_a_library_missing_a_function_is_an_error(self, bindings_at: BindingsAt) -> None:
+        bindings_at(BINDINGS)
         with pytest.raises(ScanError, match="clang_getCursorUnaryOperatorKind"):
             load(TOO_OLD)
+
+    def test_no_bindings_beside_a_named_library_is_an_error(
+        self, bindings_at: BindingsAt
+    ) -> None:
+        bindings_at(None)
+        with pytest.raises(ScanError, match=f"^Cannot find clang's Python bindings beside {NAMED}"):
+            load(NAMED)
+
+    def test_no_bindings_on_the_python_path_is_an_error(self, bindings_at: BindingsAt) -> None:
+        bindings_at(None)
+        with pytest.raises(ScanError, match="^Cannot find clang's Python bindings on the Python"):
+            load(None)
+
+    def test_says_how_to_install_the_bindings(self, bindings_at: BindingsAt) -> None:
+        bindings_at(None)
+        with pytest.raises(ScanError, match="install the ones that ship with the LLVM"):
+            load(NAMED)
 
 
 @pytest.mark.unit
@@ -365,46 +393,52 @@ class TestLibrary:
     def test_names_the_template_a_cursor_comes_from(
         self, libclang_answers: LibclangAnswers
     ) -> None:
-        libclang_answers(TEMPLATE, 0, 0)
-        assert Library(BUNDLED).specialized(_cursor(PLUS)) is TEMPLATE
+        cindex = libclang_answers(TEMPLATE, 0, 0)
+        assert Library(LIBCLANG, cindex).specialized(_cursor(PLUS)) is TEMPLATE
 
     def test_names_the_template_through_bindings_that_pass_a_cursor(
         self, libclang_answers_to_newer_bindings: LibclangAnswers
     ) -> None:
-        libclang_answers_to_newer_bindings(TEMPLATE, 0, 0)
-        assert Library(BUNDLED).specialized(_cursor(PLUS)) is TEMPLATE
+        cindex = libclang_answers_to_newer_bindings(TEMPLATE, 0, 0)
+        assert Library(LIBCLANG, cindex).specialized(_cursor(PLUS)) is TEMPLATE
 
     def test_spells_a_unary_operator(self, libclang_answers: LibclangAnswers) -> None:
-        libclang_answers(None, 6, 3)
-        assert Library(BUNDLED).operator(_cursor(INCREMENT)) == "operator++"
+        cindex = libclang_answers(None, 6, 3)
+        assert Library(LIBCLANG, cindex).operator(_cursor(INCREMENT)) == "operator++"
 
     def test_spells_a_binary_operator(self, libclang_answers: LibclangAnswers) -> None:
-        libclang_answers(None, 6, 3)
-        assert Library(BUNDLED).operator(_cursor(PLUS)) == "operator+"
+        cindex = libclang_answers(None, 6, 3)
+        assert Library(LIBCLANG, cindex).operator(_cursor(PLUS)) == "operator+"
 
     def test_an_operator_kind_it_does_not_know_has_no_name(
         self, libclang_answers: LibclangAnswers
     ) -> None:
-        libclang_answers(None, 0, 0)
-        assert Library(BUNDLED).operator(_cursor(PLUS)) is None
+        cindex = libclang_answers(None, 0, 0)
+        assert Library(LIBCLANG, cindex).operator(_cursor(PLUS)) is None
+
+    def test_catches_what_the_bindings_raise_when_a_parse_fails(
+        self, libclang_answers: LibclangAnswers
+    ) -> None:
+        cindex = libclang_answers(None, 0, 0)
+        assert Library(LIBCLANG, cindex).failure is LoadFailure
 
 
 @pytest.mark.unit
 class TestWorker:
     def test_walks_the_unit_it_is_handed(self, parses: Parses) -> None:
-        parses({UNITS[0].path: translation_unit(entity(CursorKind.FUNCTION_DECL, "ping"))})
+        parses({UNITS[0].path: translation_unit(entity(K.FUNCTION_DECL, "ping"))})
         start_worker(REQUEST)
         assert set(scan_in_worker(UNITS[0]).scan.graph.names) == {"ping"}
 
     def test_walks_an_entity_once_across_its_units(self, parses: Parses) -> None:
-        ping = entity(CursorKind.FUNCTION_DECL, "ping")
+        ping = entity(K.FUNCTION_DECL, "ping")
         parses({unit.path: translation_unit(ping) for unit in UNITS[:2]})
         start_worker(REQUEST)
         scan_in_worker(UNITS[0])
         assert not scan_in_worker(UNITS[1]).scan.graph.names
 
     def test_collects_what_a_unit_fails_on(self, parses: Parses) -> None:
-        parses({UNITS[1].path: TranslationUnitLoadError("Error parsing translation unit.")})
+        parses({UNITS[1].path: LoadFailure("Error parsing translation unit.")})
         start_worker(REQUEST)
         assert scan_in_worker(UNITS[1]).scan.errors == [
             "src/b.cpp: cannot parse: Error parsing translation unit."
@@ -412,7 +446,7 @@ class TestWorker:
 
     def test_reports_a_definition_where_libclang_puts_it(self, parses: Parses) -> None:
         where = FakeLocation("/work/src/a.cpp", 4, 6)
-        ping = entity(CursorKind.FUNCTION_DECL, "ping", at=where, definition=True)
+        ping = entity(K.FUNCTION_DECL, "ping", at=where, definition=True)
         parses({UNITS[0].path: translation_unit(ping)})
         start_worker(REQUEST)
         assert scan_in_worker(UNITS[0]).scan.definitions["c:@ping"] == Definition(

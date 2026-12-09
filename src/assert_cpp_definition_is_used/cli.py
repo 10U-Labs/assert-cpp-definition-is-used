@@ -108,7 +108,11 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--libclang",
         metavar="PATH",
-        help="The libclang shared library to parse with. Defaults to the bundled one.",
+        help=(
+            "The libclang shared library to parse with, from an LLVM installed with its "
+            "Python bindings, which are loaded from beside it. Without it, the clang "
+            "bindings on the Python path are used with the library they load by default."
+        ),
     )
 
     parser.add_argument(
@@ -212,9 +216,10 @@ def root_names(roots: Sequence[str] | None) -> list[str]:
     return [name.removeprefix("::") for name in roots] if roots else [DEFAULT_ROOT]
 
 
-def checked(args: argparse.Namespace, libclang: str) -> Request:
+def checked(args: argparse.Namespace, libclang: str, bindings: str) -> Request:
     return Request(
         libclang=libclang,
+        bindings=bindings,
         trees=tuple(existing(args.trees)),
         root_names=tuple(root_names(args.roots)),
         root_headers=tuple(os.path.realpath(h) for h in args.roots_declared_in or ()),
@@ -223,7 +228,7 @@ def checked(args: argparse.Namespace, libclang: str) -> Request:
 
 
 def settings(args: argparse.Namespace) -> dict[str, list[str]]:
-    request = checked(args, args.libclang or "")
+    request = checked(args, args.libclang or "", "")
     return {
         "trees": sorted(request.trees),
         "--sources": sorted(existing(args.sources or args.trees)),
@@ -236,7 +241,7 @@ def settings(args: argparse.Namespace) -> dict[str, list[str]]:
 
 def prepare(args: argparse.Namespace) -> Plan:
     sources = existing(args.sources or args.trees)
-    request = checked(args, load(args.libclang))
+    request = checked(args, *load(args.libclang))
     database = os.path.join(args.build_dir, "compile_commands.json")
     units = read_units(args.build_dir, sources, request.exclude)
     if not units:
@@ -340,6 +345,7 @@ def announce(plan: Plan, jobs: int) -> None:
         say(f"Parsing shard {index}/{count}: {len(plan.units)} of them.")
     announce_check(plan.request)
     say(f"Libclang: {plan.request.libclang}")
+    say(f"Bindings: {plan.request.bindings}")
     say(f"Jobs: {min(jobs, len(plan.units))}")
     say()
 
@@ -411,7 +417,7 @@ def scanned(args: argparse.Namespace) -> tuple[int, Scan]:
 def merged(args: argparse.Namespace) -> tuple[int, Scan]:
     if args.verbose:
         say(f"Merging {len(args.merge)} saved scan(s).")
-        announce_check(checked(args, ""))
+        announce_check(checked(args, "", ""))
         say()
     saved: list[Saved] = []
     for path in args.merge:

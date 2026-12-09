@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import ModuleType
 
-from test_doubles import FakeTranslationUnit
+from test_doubles import FakeConfig, FakeTranslationUnit, Installed
 
 from assert_cpp_definition_is_used.cli import Plan
 from assert_cpp_definition_is_used.scanner import Scan, Unit
@@ -17,7 +18,9 @@ ExitCodeOf = Callable[[dict[str, str], list[str]], int]
 ScanOf = Callable[[dict[str, str], int, tuple[str, ...]], Scan]
 DatabaseHolds = Callable[[object], None]
 ReadingRaises = Callable[[Exception], None]
-LibclangAnswers = Callable[[object, int, int], None]
+LibclangAnswers = Callable[[object, int, int], ModuleType]
+Install = Callable[..., Installed]
+BindingsAt = Callable[[str | None], type[FakeConfig]]
 Parses = Callable[[Mapping[str, FakeTranslationUnit | Exception]], None]
 DatabaseLists = Callable[[list[Unit]], list[tuple[str, list[str], list[str]]]]
 ScanFinds = Callable[[Plan, Scan], list[int]]

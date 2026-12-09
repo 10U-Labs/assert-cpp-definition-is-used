@@ -1,29 +1,55 @@
 from __future__ import annotations
 
+import inspect
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from clang.cindex import Cursor
 from test_saved import rewritten
 from test_trees import TWO_SHARDS
 
-from assert_cpp_definition_is_used import scanner
+from assert_cpp_definition_is_used import bindings, scanner
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+    from types import ModuleType
+
     from test_fixture_types import MergeChanged, Ran, RunCli, SaveShards, ScanOf, WriteTree
 
     from assert_cpp_definition_is_used.scanner import Scan
 
+FLAG_ENUM_KIND = 437
+PREDEFINED_SUGAR_KIND = 182
+
+
+@pytest.fixture(name="libclang_flags")
+def libclang_flags_fixture(libclang: str) -> list[str]:
+    return ["--libclang", libclang]
+
+
+@pytest.fixture(name="cindex")
+def cindex_fixture(libclang: str) -> ModuleType:
+    return bindings.use(load(libclang)[1])
+
+
+@pytest.fixture(name="not_a_library")
+def not_a_library_fixture(tmp_path: Path) -> str:
+    fake = tmp_path / "libclang.so"
+    fake.write_text("not a library\n", encoding="utf-8")
+    return str(fake)
+
 
 @pytest.fixture(name="scan_of")
-def scan_of_fixture(write_tree: WriteTree) -> ScanOf:
+def scan_of_fixture(write_tree: WriteTree, libclang: str) -> ScanOf:
     def scanned(files: dict[str, str], jobs: int, headers: tuple[str, ...]) -> Scan:
         root = write_tree(files)
         source = os.path.realpath(root / "src")
+        path, folder = load(libclang)
         request = Request(
-            libclang=load(None),
+            libclang=path,
+            bindings=folder,
             trees=(source,),
             root_names=("main", "app::run"),
             root_headers=tuple(os.path.realpath(root / header) for header in headers),
@@ -34,19 +60,41 @@ def scan_of_fixture(write_tree: WriteTree) -> ScanOf:
     return scanned
 
 
-@pytest.fixture(name="newer_bindings")
-def newer_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = Cursor.from_result
+@pytest.fixture(name="other_from_result")
+def other_from_result_fixture(monkeypatch: pytest.MonkeyPatch, cindex: ModuleType) -> None:
+    original: Callable[..., Any] = cindex.Cursor.from_result
 
-    def from_result(result: Cursor, argument: Cursor) -> Cursor | None:
+    def three(result: object, _function: object, arguments: tuple[object]) -> Any:
+        return original(result, arguments[0])
+
+    def two(result: object, argument: object) -> Any:
         return original(result, None, (argument,))
 
-    monkeypatch.setattr(Cursor, "from_result", staticmethod(from_result))
+    takes_two = len(inspect.signature(original).parameters) == 2
+    monkeypatch.setattr(cindex.Cursor, "from_result", staticmethod(three if takes_two else two))
 
 
 @pytest.fixture(name="unknown_bindings")
-def unknown_bindings_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(Cursor, "from_result", staticmethod(lambda result: result))
+def unknown_bindings_fixture(monkeypatch: pytest.MonkeyPatch, cindex: ModuleType) -> None:
+    monkeypatch.setattr(cindex.Cursor, "from_result", staticmethod(lambda result: result))
+
+
+@pytest.fixture(name="bindings_without_new_kinds")
+def bindings_without_new_kinds_fixture(
+    monkeypatch: pytest.MonkeyPatch, cindex: ModuleType
+) -> None:
+    def unlisting(kinds: Any, unlisted: int) -> None:
+        original: Callable[[int], Any] = kinds.from_id
+
+        def from_id(value: int) -> Any:
+            if value == unlisted:
+                raise ValueError(f"Unknown template argument kind {value}")
+            return original(value)
+
+        monkeypatch.setattr(kinds, "from_id", from_id)
+
+    unlisting(cindex.CursorKind, FLAG_ENUM_KIND)
+    unlisting(cindex.TypeKind, PREDEFINED_SUGAR_KIND)
 
 
 @pytest.fixture(name="quick_heartbeat")

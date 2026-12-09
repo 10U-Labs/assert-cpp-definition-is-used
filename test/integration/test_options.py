@@ -6,7 +6,6 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from clang.cindex import Config
 from test_trees import (
     BROKEN,
     CLEAN,
@@ -24,6 +23,7 @@ from test_trees import (
     WIDE_RUN,
 )
 
+from assert_cpp_definition_is_used.bindings import find
 from assert_cpp_definition_is_used.cli import EXIT_ERROR, EXIT_FINDINGS, EXIT_SUCCESS
 
 if TYPE_CHECKING:
@@ -120,9 +120,13 @@ class TestSelection:
     ) -> None:
         assert "src/api.cpp:9:5: function run is reached" in stdout_of(ROOTS, NAMED_RUN)
 
-    def test_a_named_libclang_is_used(self, exit_code_of: ExitCodeOf) -> None:
-        bundled = Config().get_filename()
-        assert exit_code_of(MUTUAL, ["--libclang", bundled, *RUN]) == EXIT_FINDINGS
+    def test_verbose_names_the_libclang(self, stdout_of: StdoutOf, libclang: str) -> None:
+        assert f"Libclang: {libclang}\n" in stdout_of(MUTUAL, ["--verbose", *RUN])
+
+    def test_verbose_names_the_bindings_beside_it(
+        self, stdout_of: StdoutOf, libclang: str
+    ) -> None:
+        assert f"Bindings: {find(libclang)}\n" in stdout_of(MUTUAL, ["--verbose", *RUN])
 
 
 @pytest.mark.integration
@@ -223,10 +227,11 @@ class TestErrors:
         assert exit_code_of(CLEAN, ["--jobs", "0", *RUN]) == EXIT_ERROR
 
     def test_running_the_package_runs_the_cli(
-        self, write_tree: WriteTree, monkeypatch: pytest.MonkeyPatch
+        self, write_tree: WriteTree, libclang_flags: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write_tree(MUTUAL)
         monkeypatch.delitem(sys.modules, "assert_cpp_definition_is_used.__main__", raising=False)
-        monkeypatch.setattr(sys, "argv", ["assert-cpp-definition-is-used", "--quiet", *RUN])
+        argv = ["assert-cpp-definition-is-used", "--quiet", *libclang_flags, *RUN]
+        monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit, match=f"^{EXIT_FINDINGS}$"):
             runpy.run_module("assert_cpp_definition_is_used", run_name="__main__")

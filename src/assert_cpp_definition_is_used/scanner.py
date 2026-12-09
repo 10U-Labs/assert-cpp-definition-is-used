@@ -13,100 +13,92 @@ from multiprocessing import get_context
 from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Any
 
-from clang.cindex import (
-    Config,
-    Cursor,
-    CursorKind,
-    Diagnostic,
-    Index,
-    SourceRange,
-    TranslationUnitLoadError,
-    Type,
-    TypeKind,
-)
+from . import bindings
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
     from concurrent.futures import Executor, Future
+    from types import ModuleType
 
-K = CursorKind
+    from clang.cindex import Cursor, Index, SourceLocation, SourceRange, Type
 
 FUNCTION_KINDS = frozenset(
     {
-        K.CONSTRUCTOR,
-        K.CONVERSION_FUNCTION,
-        K.CXX_METHOD,
-        K.DESTRUCTOR,
-        K.FUNCTION_DECL,
-        K.FUNCTION_TEMPLATE,
+        "CONSTRUCTOR",
+        "CONVERSION_FUNCTION",
+        "CXX_METHOD",
+        "DESTRUCTOR",
+        "FUNCTION_DECL",
+        "FUNCTION_TEMPLATE",
     }
 )
 CLASS_KINDS = frozenset(
     {
-        K.CLASS_DECL,
-        K.CLASS_TEMPLATE,
-        K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION,
-        K.STRUCT_DECL,
-        K.UNION_DECL,
+        "CLASS_DECL",
+        "CLASS_TEMPLATE",
+        "CLASS_TEMPLATE_PARTIAL_SPECIALIZATION",
+        "STRUCT_DECL",
+        "UNION_DECL",
     }
 )
 ENTITY_KINDS = FUNCTION_KINDS | CLASS_KINDS | {
-    K.ENUM_CONSTANT_DECL,
-    K.ENUM_DECL,
-    K.FIELD_DECL,
-    K.TYPE_ALIAS_DECL,
-    K.TYPE_ALIAS_TEMPLATE_DECL,
-    K.TYPEDEF_DECL,
-    K.VAR_DECL,
+    "ENUM_CONSTANT_DECL",
+    "ENUM_DECL",
+    "FIELD_DECL",
+    "TYPE_ALIAS_DECL",
+    "TYPE_ALIAS_TEMPLATE_DECL",
+    "TYPEDEF_DECL",
+    "VAR_DECL",
 }
-SCOPE_KINDS = frozenset({K.FRIEND_DECL, K.LINKAGE_SPEC, K.NAMESPACE, K.UNEXPOSED_DECL})
+SCOPED_KINDS = CLASS_KINDS | {"ENUM_DECL"}
+SCOPE_KINDS = frozenset({"FRIEND_DECL", "LINKAGE_SPEC", "NAMESPACE", "UNEXPOSED_DECL"})
 REFERENCE_KINDS = frozenset(
     {
-        K.CALL_EXPR,
-        K.DECL_REF_EXPR,
-        K.MEMBER_REF,
-        K.MEMBER_REF_EXPR,
-        K.TEMPLATE_REF,
-        K.TYPE_REF,
-        K.VARIABLE_REF,
+        "CALL_EXPR",
+        "DECL_REF_EXPR",
+        "MEMBER_REF",
+        "MEMBER_REF_EXPR",
+        "TEMPLATE_REF",
+        "TYPE_REF",
+        "VARIABLE_REF",
     }
 )
-OBJECT_KINDS = frozenset({K.FIELD_DECL, K.PARM_DECL, K.VAR_DECL})
+OBJECT_KINDS = frozenset({"FIELD_DECL", "PARM_DECL", "VAR_DECL"})
 OPERATOR_KINDS = frozenset(
     {
-        K.ARRAY_SUBSCRIPT_EXPR,
-        K.BINARY_OPERATOR,
-        K.CALL_EXPR,
-        K.COMPOUND_ASSIGNMENT_OPERATOR,
-        K.UNARY_OPERATOR,
+        "ARRAY_SUBSCRIPT_EXPR",
+        "BINARY_OPERATOR",
+        "CALL_EXPR",
+        "COMPOUND_ASSIGNMENT_OPERATOR",
+        "UNARY_OPERATOR",
     }
 )
-UNRESOLVED_KINDS = frozenset({K.DECL_REF_EXPR, K.MEMBER_REF_EXPR})
-DEPENDENT_TYPES = frozenset({TypeKind.DEPENDENT, TypeKind.UNEXPOSED})
+UNRESOLVED_KINDS = frozenset({"DECL_REF_EXPR", "MEMBER_REF_EXPR"})
+DEPENDENT_TYPES = frozenset({"DEPENDENT", "UNEXPOSED"})
 
 LABELS = {
-    K.CLASS_DECL: "class",
-    K.CLASS_TEMPLATE: "class template",
-    K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION: "class template partial specialization",
-    K.CONSTRUCTOR: "constructor",
-    K.CONVERSION_FUNCTION: "conversion function",
-    K.CXX_METHOD: "member function",
-    K.DESTRUCTOR: "destructor",
-    K.ENUM_CONSTANT_DECL: "enumerator",
-    K.ENUM_DECL: "enumeration",
-    K.FIELD_DECL: "data member",
-    K.FUNCTION_DECL: "function",
-    K.FUNCTION_TEMPLATE: "function template",
-    K.STRUCT_DECL: "struct",
-    K.TYPE_ALIAS_DECL: "type alias",
-    K.TYPE_ALIAS_TEMPLATE_DECL: "alias template",
-    K.TYPEDEF_DECL: "type alias",
-    K.UNION_DECL: "union",
-    K.VAR_DECL: "variable",
+    "CLASS_DECL": "class",
+    "CLASS_TEMPLATE": "class template",
+    "CLASS_TEMPLATE_PARTIAL_SPECIALIZATION": "class template partial specialization",
+    "CONSTRUCTOR": "constructor",
+    "CONVERSION_FUNCTION": "conversion function",
+    "CXX_METHOD": "member function",
+    "DESTRUCTOR": "destructor",
+    "ENUM_CONSTANT_DECL": "enumerator",
+    "ENUM_DECL": "enumeration",
+    "FIELD_DECL": "data member",
+    "FUNCTION_DECL": "function",
+    "FUNCTION_TEMPLATE": "function template",
+    "STRUCT_DECL": "struct",
+    "TYPE_ALIAS_DECL": "type alias",
+    "TYPE_ALIAS_TEMPLATE_DECL": "alias template",
+    "TYPEDEF_DECL": "type alias",
+    "UNION_DECL": "union",
+    "VAR_DECL": "variable",
 }
 MEMBER_LABELS = {
-    K.FUNCTION_TEMPLATE: "member function template",
-    K.VAR_DECL: "static data member",
+    "FUNCTION_TEMPLATE": "member function template",
+    "VAR_DECL": "static data member",
 }
 
 BINARY_OPERATORS = {
@@ -178,6 +170,7 @@ OUTPUT_FLAGS = frozenset({"-MF", "-MQ", "-MT", "-o"})
 DROPPED_FLAGS = frozenset({"-MD", "-MMD", "-c"})
 GLOBAL_PREFIX = "c:@"
 HEARTBEAT = 30.0
+ERROR = 3
 
 
 class ScanError(Exception):
@@ -210,6 +203,7 @@ class Unit:
 @dataclass(frozen=True)
 class Request:
     libclang: str
+    bindings: str
     trees: tuple[str, ...]
     root_names: tuple[str, ...]
     root_headers: tuple[str, ...]
@@ -309,26 +303,33 @@ class Progress:
         pass
 
 
-def _kind(cursor: Cursor) -> CursorKind | None:
+def _kind(item: Cursor | Type) -> str:
     try:
-        return cursor.kind
+        return item.kind.name
     except ValueError:
-        return None
+        return ""
 
 
 def _function(
-    handle: ctypes.CDLL, name: str, restype: type[Cursor | ctypes.c_int]
+    handle: ctypes.CDLL, name: str, restype: type[Any], argtype: type[Any]
 ) -> Callable[[Cursor], Any]:
-    return ctypes.CFUNCTYPE(restype, Cursor)((name, handle))
+    return ctypes.CFUNCTYPE(restype, argtype)((name, handle))
 
 
 class Library:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, cindex: ModuleType) -> None:
         handle = ctypes.CDLL(path)
-        self._specialized = _function(handle, "clang_getSpecializedCursorTemplate", Cursor)
-        self._binary = _function(handle, "clang_getCursorBinaryOperatorKind", ctypes.c_int)
-        self._unary = _function(handle, "clang_getCursorUnaryOperatorKind", ctypes.c_int)
-        self._from_result: Callable[..., Cursor | None] = Cursor.from_result
+        cursor = cindex.Cursor
+        self.failure: type[Exception] = cindex.TranslationUnitLoadError
+        self.between: Callable[[SourceLocation, SourceLocation], SourceRange] = (
+            cindex.SourceRange.from_locations
+        )
+        self._specialized = _function(
+            handle, "clang_getSpecializedCursorTemplate", cursor, cursor
+        )
+        self._binary = _function(handle, "clang_getCursorBinaryOperatorKind", ctypes.c_int, cursor)
+        self._unary = _function(handle, "clang_getCursorUnaryOperatorKind", ctypes.c_int, cursor)
+        self._from_result: Callable[..., Cursor | None] = cursor.from_result
         self._two_arguments = len(inspect.signature(self._from_result).parameters) == 2
 
     def specialized(self, cursor: Cursor) -> Cursor | None:
@@ -340,22 +341,35 @@ class Library:
         return self._from_result(found, *rest)
 
     def operator(self, cursor: Cursor) -> str | None:
-        if cursor.kind == K.UNARY_OPERATOR:
+        if _kind(cursor) == "UNARY_OPERATOR":
             spelling = UNARY_OPERATORS.get(int(self._unary(cursor)))
         else:
             spelling = BINARY_OPERATORS.get(int(self._binary(cursor)))
         return None if spelling is None else f"operator{spelling}"
 
 
-def load(requested: str | None) -> str:
-    path = requested or Config().get_filename()
+def _open(path: str, cindex: ModuleType) -> Library:
     try:
-        Library(path)
+        library = Library(path, cindex)
     except (OSError, AttributeError) as error:
         raise ScanError(f"Cannot use {path} as libclang: {error}") from error
-    Config.library_file = path
-    Config.compatibility_check = False
-    return path
+    cindex.Config.library_file = path
+    cindex.Config.compatibility_check = False
+    return library
+
+
+def load(requested: str | None) -> tuple[str, str]:
+    folder = bindings.find(requested)
+    if folder is None:
+        where = f"beside {requested} or " if requested else ""
+        raise ScanError(
+            f"Cannot find clang's Python bindings {where}on the Python path: install "
+            "the ones that ship with the LLVM of the libclang, and name it with --libclang"
+        )
+    cindex = bindings.use(folder)
+    path: str = requested or cindex.Config().get_filename()
+    _open(path, cindex)
+    return path, folder
 
 
 def within(path: str, trees: Iterable[str]) -> bool:
@@ -453,7 +467,7 @@ def _anonymous(spelling: str) -> bool:
 
 
 def _scope_name(cursor: Cursor) -> str | None:
-    if _kind(cursor) == K.NAMESPACE:
+    if _kind(cursor) == "NAMESPACE":
         return cursor.spelling or "(anonymous namespace)"
     return None if _anonymous(cursor.spelling) else cursor.spelling
 
@@ -461,7 +475,7 @@ def _scope_name(cursor: Cursor) -> str | None:
 def qualified_name(cursor: Cursor) -> str:
     parts = [cursor.spelling]
     parent = cursor.semantic_parent
-    while _kind(parent) != K.TRANSLATION_UNIT:
+    while _kind(parent) != "TRANSLATION_UNIT":
         name = _scope_name(parent)
         if name is not None:
             parts.append(name)
@@ -470,17 +484,17 @@ def qualified_name(cursor: Cursor) -> str:
 
 
 def _constructs(cursor: Cursor) -> bool:
-    kind = cursor.kind
-    if kind in (K.CONSTRUCTOR, K.DESTRUCTOR):
+    kind = _kind(cursor)
+    if kind in ("CONSTRUCTOR", "DESTRUCTOR"):
         return True
-    if kind == K.FUNCTION_TEMPLATE:
+    if kind == "FUNCTION_TEMPLATE":
         return cursor.spelling.partition("<")[0] == cursor.semantic_parent.spelling
     return kind in FUNCTION_KINDS and cursor.is_virtual_method()
 
 
 def _runs_code(cursor: Cursor) -> bool:
     kind = _kind(cursor)
-    built = kind == K.DESTRUCTOR or (kind == K.CONSTRUCTOR and cursor.is_default_constructor())
+    built = kind == "DESTRUCTOR" or (kind == "CONSTRUCTOR" and cursor.is_default_constructor())
     return built and not cursor.is_default_method()
 
 
@@ -497,11 +511,11 @@ class Walker:
         began = perf_counter()
         try:
             translation_unit = index.parse(unit.path, args=list(unit.arguments))
-        except TranslationUnitLoadError as error:
+        except self.library.failure as error:
             self.scan.errors.append(f"{display(unit.path)}: cannot parse: {error}")
             return Outcome(self.scan, perf_counter() - began)
         parsed = perf_counter()
-        failures = [d for d in translation_unit.diagnostics if d.severity >= Diagnostic.Error]
+        failures = [d for d in translation_unit.diagnostics if d.severity >= ERROR]
         for diagnostic in failures:
             location = diagnostic.location
             file = location.file
@@ -594,15 +608,16 @@ class Walker:
             return
         self.caches.seen.add(seen)
         self._register(cursor, key, path, enclosing)
-        if cursor.kind in CLASS_KINDS or cursor.kind == K.ENUM_DECL:
+        if _kind(cursor) in SCOPED_KINDS:
             self._scope(cursor, key)
         else:
             self._body(cursor, key)
 
     def _register(self, cursor: Cursor, key: str, path: str, enclosing: str | None) -> None:
         spelling = cursor.spelling
+        kind = _kind(cursor)
         self.scan.graph.names.setdefault(spelling, set()).add(key)
-        if cursor.kind in FUNCTION_KINDS:
+        if kind in FUNCTION_KINDS:
             self._root(cursor, key, path)
         if enclosing is not None:
             self.scan.graph.link(key, (enclosing,))
@@ -617,13 +632,13 @@ class Walker:
                     path=path,
                     line=location.line,
                     column=location.column,
-                    kind=labels.get(cursor.kind, LABELS[cursor.kind]),
+                    kind=labels.get(kind, LABELS[kind]),
                     name=qualified_name(cursor),
                 ),
             )
 
     def _guards(self, member: Cursor) -> bool:
-        if member.kind != K.FIELD_DECL:
+        if _kind(member) != "FIELD_DECL":
             return False
         holder = self._class_of(member.type)
         if holder is None or not within(self._path(holder), self.request.trees):
@@ -647,9 +662,10 @@ class Walker:
         children = list(cursor.get_children())
         for child in children:
             self._references(child, key)
-        if cursor.kind == K.VAR_DECL and cursor.is_definition() and self._initializes(cursor):
+        kind = _kind(cursor)
+        if kind == "VAR_DECL" and cursor.is_definition() and self._initializes(cursor):
             self.scan.roots.initialized.add(key)
-        if cursor.kind in FUNCTION_KINDS and children and _kind(children[-1]) == K.UNEXPOSED_STMT:
+        if kind in FUNCTION_KINDS and children and _kind(children[-1]) == "UNEXPOSED_STMT":
             self._coroutine(cursor, key)
 
     def _references(self, cursor: Cursor, owner: str) -> None:
@@ -659,10 +675,10 @@ class Walker:
             self._reference(node, _kind(node), owner)
             pending.extend(node.get_children())
 
-    def _reference(self, node: Cursor, kind: CursorKind | None, owner: str) -> None:
-        if kind == K.CXX_FOR_RANGE_STMT:
+    def _reference(self, node: Cursor, kind: str, owner: str) -> None:
+        if kind == "CXX_FOR_RANGE_STMT":
             self._range(node, owner)
-        elif kind == K.UNEXPOSED_DECL:
+        elif kind == "UNEXPOSED_DECL":
             self._decomposition(node, owner)
         name = self._dependent_name(node, kind)
         if name is not None:
@@ -672,21 +688,21 @@ class Walker:
             if _followed(referenced):
                 self.scan.graph.link(owner, self.targets(referenced))
 
-    def _dependent_name(self, node: Cursor, kind: CursorKind | None) -> str | None:
-        if kind == K.OVERLOADED_DECL_REF:
+    def _dependent_name(self, node: Cursor, kind: str) -> str | None:
+        if kind == "OVERLOADED_DECL_REF":
             return node.spelling or None
         if kind in UNRESOLVED_KINDS:
             if node.referenced is not None:
                 return None
             return unresolved_name([token.spelling for token in node.get_tokens()])
-        if kind in OPERATOR_KINDS and node.type.kind == TypeKind.DEPENDENT:
+        if kind in OPERATOR_KINDS and _kind(node.type) == "DEPENDENT":
             return self._dependent_operator(node, kind)
         return None
 
-    def _dependent_operator(self, node: Cursor, kind: CursorKind | None) -> str | None:
-        if kind == K.ARRAY_SUBSCRIPT_EXPR:
+    def _dependent_operator(self, node: Cursor, kind: str) -> str | None:
+        if kind == "ARRAY_SUBSCRIPT_EXPR":
             return "operator[]"
-        if kind == K.CALL_EXPR:
+        if kind == "CALL_EXPR":
             callee = node.referenced
             return "operator()" if callee is not None and _kind(callee) in OBJECT_KINDS else None
         return self.library.operator(node)
@@ -725,7 +741,7 @@ class Walker:
         range_type = list(node.get_children())[-2].type
         container = self._class_of(range_type)
         begins = self._link_members(owner, container, RANGE_MEMBERS)
-        dependent = range_type.get_canonical().kind in DEPENDENT_TYPES
+        dependent = _kind(range_type.get_canonical()) in DEPENDENT_TYPES
         if not begins and (container is not None or dependent):
             self._fall_back(node, owner, (*RANGE_MEMBERS, *ITERATOR_MEMBERS))
         for begin in begins:
@@ -733,7 +749,7 @@ class Walker:
 
     def _decomposition(self, node: Cursor, owner: str) -> None:
         children = list(node.get_children())
-        if any(_kind(child) == K.UNEXPOSED_DECL for child in children):
+        if any(_kind(child) == "UNEXPOSED_DECL" for child in children):
             for member in self._fields(self._class_of(children[-1].type), set()):
                 self.scan.graph.link(owner, self.targets(member))
 
@@ -744,9 +760,9 @@ class Walker:
         found: list[Cursor] = []
         for child in holder.get_children():
             kind = _kind(child)
-            if kind == K.FIELD_DECL:
+            if kind == "FIELD_DECL":
                 found.append(child)
-            elif kind == K.CXX_BASE_SPECIFIER:
+            elif kind == "CXX_BASE_SPECIFIER":
                 found.extend(self._fields(self._class_of(child.type), seen))
         return found
 
@@ -761,13 +777,13 @@ class Walker:
                 self._link_members(key, self._class_of(called.result_type), AWAITER_MEMBERS)
 
     def _promise(self, member: Cursor) -> Cursor | None:
-        if member.kind in CLASS_KINDS:
+        if _kind(member) in CLASS_KINDS:
             return member
         return self._class_of(member.underlying_typedef_type)
 
     def _initializes(self, variable: Cursor) -> bool:
         return any(
-            _kind(node) == K.CALL_EXPR and not self._constexpr(node.referenced)
+            _kind(node) == "CALL_EXPR" and not self._constexpr(node.referenced)
             for node in variable.walk_preorder()
         )
 
@@ -777,7 +793,7 @@ class Walker:
         usr = function.get_usr()
         known = self.caches.constexpr.get(usr)
         if known is None:
-            leading = SourceRange.from_locations(function.extent.start, function.location)
+            leading = self.library.between(function.extent.start, function.location)
             tokens = function.translation_unit.get_tokens(extent=leading)
             known = any(token.spelling in CONSTEXPR_KEYWORDS for token in tokens)
             self.caches.constexpr[usr] = known
@@ -787,7 +803,8 @@ class Walker:
 def _followed(referenced: Cursor | None) -> bool:
     if referenced is None or _kind(referenced) not in ENTITY_KINDS:
         return False
-    return referenced.kind != K.VAR_DECL or _kind(referenced.semantic_parent) not in FUNCTION_KINDS
+    local = _kind(referenced) == "VAR_DECL" and _kind(referenced.semantic_parent) in FUNCTION_KINDS
+    return not local
 
 
 def _members(holder: Cursor, names: Sequence[str]) -> list[Cursor]:
@@ -802,7 +819,9 @@ _WORKER: dict[str, tuple[Walker, Index]] = {}
 
 
 def start_worker(request: Request) -> None:
-    _WORKER["walker"] = (Walker(request, Library(load(request.libclang))), Index.create())
+    cindex = bindings.use(request.bindings)
+    library = _open(request.libclang, cindex)
+    _WORKER["walker"] = (Walker(request, library), cindex.Index.create())
 
 
 def scan_in_worker(unit: Unit) -> Outcome:
