@@ -64,8 +64,8 @@ def scan_of_fixture(write_tree: WriteTree, libclang: str) -> ScanOf:
 def other_from_result_fixture(monkeypatch: pytest.MonkeyPatch, cindex: ModuleType) -> None:
     original: Callable[..., Any] = cindex.Cursor.from_result
 
-    def three(result: object, _function: object, arguments: tuple[object]) -> Any:
-        return original(result, arguments[0])
+    def three(result: object, argument: object, arguments: tuple[object] | None = None) -> Any:
+        return original(result, argument if arguments is None else arguments[0])
 
     def two(result: object, argument: object) -> Any:
         return original(result, None, (argument,))
@@ -76,7 +76,12 @@ def other_from_result_fixture(monkeypatch: pytest.MonkeyPatch, cindex: ModuleTyp
 
 @pytest.fixture(name="unknown_bindings")
 def unknown_bindings_fixture(monkeypatch: pytest.MonkeyPatch, cindex: ModuleType) -> None:
-    monkeypatch.setattr(cindex.Cursor, "from_result", staticmethod(lambda result: result))
+    original: Callable[..., Any] = cindex.Cursor.from_result
+
+    def unknown(result: object, argument: object, *, _form: object = None) -> Any:
+        return original(result, argument)
+
+    monkeypatch.setattr(cindex.Cursor, "from_result", staticmethod(unknown))
 
 
 @pytest.fixture(name="bindings_without_new_kinds")

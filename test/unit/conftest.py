@@ -140,7 +140,7 @@ def bindings_at_fixture(monkeypatch: pytest.MonkeyPatch) -> BindingsAt:
         finder = SimpleNamespace(find=lambda _requested: folder, use=lambda _folder: cindex)
         monkeypatch.setattr(scanner, "bindings", finder)
         monkeypatch.setattr(scanner, "Library", open_library)
-        config: type[FakeConfig] = cindex.Config
+        config: type[FakeConfig] = vars(cindex)["Config"]
         return config
 
     return found
