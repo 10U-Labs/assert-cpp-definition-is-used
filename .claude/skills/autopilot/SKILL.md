@@ -61,7 +61,7 @@ Each `--skip-label <label>` puts `map(select(all(.labels[]; .name != "<label>"))
 An issue is blocked while `gh api repos/{owner}/{repo}/issues/<number>/dependencies/blocked_by` lists an open issue.
 
 1. Make sure the label the autopilot leaves to a person exists: when `gh label list --search 'needs decision' --json name --jq '.[].name'` does not print `needs decision`, create it with `gh label create 'needs decision' --description 'Left to a person' --color d876e3`.
-2. Run the listing's command once, its `--skip-label` filters in place. When it names no issue that can be taken, say so, say which label or blocking issue holds back each open issue, and stop: there is nothing to schedule reminders for.
+2. Run the listing's command once, its `--skip-label` filters in place. When it names no issue that can be taken, run "Stop", so that no reminder left from an earlier start goes on firing, then say so, say which label or blocking issue holds back each open issue, and stop: there is nothing to schedule reminders for.
 3. Call `CronList`, and `CronDelete` each job whose prompt begins `REMINDER:` and is not one of the six reminders on its own cron. That clears a reminder left from before one was changed or moved to another minute.
 4. `CronCreate` with `recurring: true` each of the six reminders that is not already scheduled.
 5. Tell the user how many reminders are running, that the autopilot ends itself when no issue is left that it can take, and the two limits that come with the reminders: the jobs live in this session only and are gone when it ends, and recurring jobs auto-expire after thirty days.
