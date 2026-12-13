@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from test_fixture_types import ExitCodeOf, ScanOf, StderrOf
 
-    from assert_cpp_definition_is_used.scanner import Scan
+    from assert_cpp_definition_is_used.facts import Scan
 
 IN_PROCESS = ["--jobs", "1", *RUN]
 

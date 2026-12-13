@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -10,6 +11,7 @@ from test_doubles import (
     TOO_OLD,
     FakeCursor,
     FakeLocation,
+    FakeStore,
     K,
     LoadFailure,
     Recorder,
@@ -17,15 +19,11 @@ from test_doubles import (
     translation_unit,
 )
 
+from assert_cpp_definition_is_used.facts import Definition, Scan
 from assert_cpp_definition_is_used.scanner import (
-    Definition,
-    Graph,
     Library,
     Request,
-    Roots,
-    Scan,
     ScanError,
-    Site,
     Unit,
     display,
     excluded,
@@ -49,6 +47,8 @@ if TYPE_CHECKING:
         Parses,
         ReadingRaises,
     )
+
+    from assert_cpp_definition_is_used.cache import Store
 
 SOURCE = "/work/src/a.cpp"
 SOURCES = ["/work/src"]
@@ -87,10 +87,6 @@ HEARD_IN_TURN = [
 ]
 
 
-def _definition(path: str, line: int, name: str = "widget") -> Definition:
-    return Definition(path=path, line=line, column=1, kind="function", name=name)
-
-
 def _arguments(*arguments: str) -> tuple[str, ...]:
     return libclang_arguments(["c++", *arguments], "/work", SOURCE)
 
@@ -103,100 +99,20 @@ def _paths(units: list[Unit]) -> list[str]:
     return [unit.path for unit in units]
 
 
-@pytest.mark.unit
-class TestGraph:
-    def test_reaches_its_starts(self) -> None:
-        assert Graph().reach(["a"]) == {"a"}
-
-    def test_reaches_what_an_edge_names(self) -> None:
-        graph = Graph()
-        graph.link("a", ["b"])
-        assert graph.reach(["a"]) == {"a", "b"}
-
-    def test_follows_edges_transitively(self) -> None:
-        graph = Graph(edges={"a": {"b"}, "b": {"c"}})
-        assert graph.reach(["a"]) == {"a", "b", "c"}
-
-    def test_does_not_walk_edges_backwards(self) -> None:
-        graph = Graph(edges={"a": {"b"}})
-        assert graph.reach(["b"]) == {"b"}
-
-    def test_falls_back_to_every_entity_of_a_name(self) -> None:
-        graph = Graph(fallbacks={"a": {"start"}}, names={"start": {"x", "y"}})
-        assert graph.reach(["a"]) == {"a", "x", "y"}
-
-    def test_a_name_nothing_carries_reaches_nothing(self) -> None:
-        graph = Graph(fallbacks={"a": {"start"}})
-        assert graph.reach(["a"]) == {"a"}
-
-    def test_merge_unions_edges(self) -> None:
-        graph = Graph(edges={"a": {"b"}})
-        graph.merge(Graph(edges={"a": {"c"}}))
-        assert graph.edges == {"a": {"b", "c"}}
-
-    def test_merge_unions_names(self) -> None:
-        graph = Graph(names={"start": {"x"}})
-        graph.merge(Graph(names={"start": {"y"}, "stop": {"z"}}))
-        assert graph.names == {"start": {"x", "y"}, "stop": {"z"}}
+def _store(store: FakeStore) -> Store:
+    return cast("Store", store)
 
 
-@pytest.mark.unit
-class TestRoots:
-    def test_keys_hold_initialized_variables(self) -> None:
-        assert Roots(initialized={"v"}).keys() == {"v"}
-
-    def test_keys_hold_named_roots(self) -> None:
-        assert Roots(named={"main": {"m"}}).keys() == {"m"}
-
-    def test_keys_hold_declared_roots(self) -> None:
-        assert Roots(declared={"api.h": {"o", "c"}}).keys() == {"o", "c"}
-
-    def test_merge_unions_named_roots(self) -> None:
-        roots = Roots(named={"main": {"m"}})
-        roots.merge(Roots(named={"main": {"n"}}, initialized={"v"}))
-        assert roots.keys() == {"m", "n", "v"}
+def _every(found: Scan) -> dict[str, Scan]:
+    return {unit.path: found for unit in UNITS}
 
 
-@pytest.mark.unit
-class TestScan:
-    def test_dead_leaves_out_what_a_root_reaches(self) -> None:
-        result = Scan(definitions={"k": _definition("a.cpp", 1)}, roots=Roots(initialized={"k"}))
-        assert not result.dead()
-
-    def test_dead_sorts_by_path_then_line(self) -> None:
-        result = Scan(
-            definitions={
-                "late": _definition("b.cpp", 1, "late"),
-                "low": _definition("a.cpp", 9, "low"),
-                "high": _definition("a.cpp", 2, "high"),
-            }
-        )
-        assert [d.name for d in result.dead()] == ["high", "low", "late"]
-
-    def test_merge_keeps_the_first_definition(self) -> None:
-        result = Scan(definitions={"k": _definition("a.cpp", 1)})
-        result.merge(Scan(definitions={"k": _definition("a.cpp", 7)}))
-        assert result.definitions["k"].line == 1
-
-    def test_merge_adds_new_definitions(self) -> None:
-        result = Scan(definitions={"k": _definition("a.cpp", 1)})
-        result.merge(Scan(definitions={"j": _definition("a.cpp", 7)}))
-        assert set(result.definitions) == {"j", "k"}
-
-    def test_merge_collects_errors(self) -> None:
-        result = Scan(errors=["first"])
-        result.merge(Scan(errors=["second"]))
-        assert result.errors == ["first", "second"]
-
-    def test_merge_collects_sites(self) -> None:
-        result = Scan()
-        result.merge(Scan(sites={Site("a.cpp", 1, 2, "start")}))
-        assert result.sites == {Site("a.cpp", 1, 2, "start")}
-
-    def test_merge_joins_the_graphs(self) -> None:
-        result = Scan(roots=Roots(initialized={"a"}))
-        result.merge(Scan(graph=Graph(edges={"a": {"b"}})))
-        assert result.graph.reach(result.roots.keys()) == {"a", "b"}
+def _kept_by_worker(*units: Unit) -> FakeStore:
+    store = FakeStore()
+    start_worker(REQUEST, _store(store))
+    for unit in units:
+        scan_in_worker(unit)
+    return store
 
 
 @pytest.mark.unit
@@ -427,19 +343,19 @@ class TestLibrary:
 class TestWorker:
     def test_walks_the_unit_it_is_handed(self, parses: Parses) -> None:
         parses({UNITS[0].path: translation_unit(entity(K.FUNCTION_DECL, "ping"))})
-        start_worker(REQUEST)
+        start_worker(REQUEST, None)
         assert set(scan_in_worker(UNITS[0]).scan.graph.names) == {"ping"}
 
     def test_walks_an_entity_once_across_its_units(self, parses: Parses) -> None:
         ping = entity(K.FUNCTION_DECL, "ping")
         parses({unit.path: translation_unit(ping) for unit in UNITS[:2]})
-        start_worker(REQUEST)
+        start_worker(REQUEST, None)
         scan_in_worker(UNITS[0])
         assert not scan_in_worker(UNITS[1]).scan.graph.names
 
     def test_collects_what_a_unit_fails_on(self, parses: Parses) -> None:
         parses({UNITS[1].path: LoadFailure("Error parsing translation unit.")})
-        start_worker(REQUEST)
+        start_worker(REQUEST, None)
         assert scan_in_worker(UNITS[1]).scan.errors == [
             "src/b.cpp: cannot parse: Error parsing translation unit."
         ]
@@ -448,10 +364,30 @@ class TestWorker:
         where = FakeLocation("/work/src/a.cpp", 4, 6)
         ping = entity(K.FUNCTION_DECL, "ping", at=where, definition=True)
         parses({UNITS[0].path: translation_unit(ping)})
-        start_worker(REQUEST)
+        start_worker(REQUEST, None)
         assert scan_in_worker(UNITS[0]).scan.definitions["c:@ping"] == Definition(
             path="/work/src/a.cpp", line=4, column=6, kind="function", name="ping"
         )
+
+    def test_keeps_every_file_a_unit_read(self, parses: Parses) -> None:
+        parsed = translation_unit(entity(K.FUNCTION_DECL, "ping"))
+        parses({UNITS[0].path: replace(parsed, includes=("/work/src/a.h",))})
+        read = _kept_by_worker(UNITS[0]).kept[UNITS[0].path][0]
+        assert read == ["/work/src/a.cpp", "/work/src/a.h"]
+
+    def test_keeps_what_a_unit_walked_in_its_parts(self, parses: Parses) -> None:
+        parses({UNITS[0].path: translation_unit(entity(K.FUNCTION_DECL, "ping"))})
+        assert _kept_by_worker(UNITS[0]).named[0].graph.names == {"ping": {"c:@ping"}}
+
+    def test_keeps_an_entity_a_later_unit_skipped(self, parses: Parses) -> None:
+        ping = entity(K.FUNCTION_DECL, "ping")
+        parses({unit.path: translation_unit(ping) for unit in UNITS[:2]})
+        kept = _kept_by_worker(*UNITS[:2]).kept
+        assert kept[UNITS[1].path][1] == kept[UNITS[0].path][1]
+
+    def test_keeps_nothing_of_a_unit_that_fails(self, parses: Parses) -> None:
+        parses({UNITS[1].path: LoadFailure("Error parsing translation unit.")})
+        assert not _kept_by_worker(UNITS[1]).kept
 
 
 @pytest.mark.unit
@@ -477,7 +413,7 @@ class TestScanPool:
 
     def test_each_worker_starts_from_the_request(self, pools: list[FakePool]) -> None:
         scan(UNITS, REQUEST, 2)
-        assert pools[0].initargs == (REQUEST,)
+        assert pools[0].initargs == (REQUEST, None)
 
     def test_more_jobs_than_units_scan_on_a_thread(self, pools: list[FakePool]) -> None:
         scan(UNITS[:1], REQUEST, 4)
@@ -510,3 +446,47 @@ class TestScanProgress:
     @pytest.mark.usefixtures("stalls")
     def test_a_stall_no_one_hears_changes_nothing(self) -> None:
         assert scan(UNITS, REQUEST, 2).errors == _paths(UNITS)
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pools")
+class TestScanCache:
+    def test_parses_no_unit_it_reused(self) -> None:
+        store = FakeStore(recalled={UNITS[1].path: Scan()})
+        assert scan(UNITS, REQUEST, 1, store=_store(store)).errors == _paths(UNITS[::2])
+
+    def test_merges_a_reused_unit_in_its_place(self) -> None:
+        store = FakeStore(recalled={UNITS[1].path: Scan(errors=["reused"])})
+        found = scan(UNITS, REQUEST, 2, store=_store(store))
+        assert found.errors == [UNITS[0].path, "reused", UNITS[2].path]
+
+    def test_hears_a_reused_unit_before_any_parse(self) -> None:
+        progress = Recorder()
+        store = FakeStore(recalled={UNITS[1].path: Scan()})
+        scan(UNITS, REQUEST, 1, progress, _store(store))
+        assert progress.heard[0] == ("reused", 2)
+
+    def test_reusing_every_unit_starts_no_pool(self, pools: list[FakePool]) -> None:
+        scan(UNITS, REQUEST, 2, store=_store(FakeStore(recalled=_every(Scan()))))
+        assert not pools
+
+    def test_each_worker_gets_the_store(self, pools: list[FakePool]) -> None:
+        store = _store(FakeStore())
+        scan(UNITS, REQUEST, 2, store=store)
+        assert pools[0].initargs == (REQUEST, store)
+
+    def test_prunes_after_a_scan_with_no_errors(self) -> None:
+        store = FakeStore(recalled=_every(Scan()))
+        scan(UNITS, REQUEST, 1, store=_store(store))
+        assert store.pruned == [_paths(UNITS)]
+
+    def test_prunes_nothing_after_a_unit_failed(self) -> None:
+        store = FakeStore()
+        scan(UNITS, REQUEST, 1, store=_store(store))
+        assert not store.pruned
+
+    def test_hears_how_many_files_it_pruned(self) -> None:
+        progress = Recorder()
+        store = FakeStore(recalled=_every(Scan()), removes=3)
+        scan(UNITS, REQUEST, 1, progress, _store(store))
+        assert progress.heard[-1] == ("pruned", 3)

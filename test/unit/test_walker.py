@@ -28,11 +28,10 @@ from test_doubles import (
     unlisted,
 )
 
+from assert_cpp_definition_is_used.facts import Definition, Site
 from assert_cpp_definition_is_used.scanner import (
-    Definition,
     Request,
     ScanError,
-    Site,
     Unit,
     Walker,
     qualified_name,
@@ -42,7 +41,8 @@ if TYPE_CHECKING:
     from clang.cindex import Cursor, Index
     from test_doubles import FakeTranslationUnit
 
-    from assert_cpp_definition_is_used.scanner import Library, Scan
+    from assert_cpp_definition_is_used.facts import Scan
+    from assert_cpp_definition_is_used.scanner import Library
 
 HEADER = "/work/src/api.h"
 OUTSIDE = "/work/include/outside.h"
@@ -258,6 +258,13 @@ class TestParsing:
         ping = entity(K.FUNCTION_DECL, "ping", definition=True)
         unit = _with_error(WARNING, FakeLocation(), ping)
         assert "c:@ping" in _parsed(unit).definitions
+
+    def test_a_walker_that_keeps_nothing_forgets_each_unit_it_walked(self) -> None:
+        walker = _walker()
+        index = cast("Index", FakeIndex({SOURCE: translation_unit(PONG)}))
+        walker.scan_unit(index, UNIT)
+        walker.scan_unit(index, UNIT)
+        assert not walker.ledger.facts
 
 
 @pytest.mark.unit

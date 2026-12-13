@@ -19,14 +19,8 @@ from assert_cpp_definition_is_used.cli import (
     settings,
     shard,
 )
-from assert_cpp_definition_is_used.scanner import (
-    Definition,
-    Graph,
-    Request,
-    Roots,
-    Scan,
-    Unit,
-)
+from assert_cpp_definition_is_used.facts import Definition, Graph, Roots, Scan
+from assert_cpp_definition_is_used.scanner import Request, Unit
 from assert_cpp_definition_is_used.shards import Saved, read_saved, save
 
 if TYPE_CHECKING:

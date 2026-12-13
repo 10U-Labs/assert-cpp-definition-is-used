@@ -103,6 +103,7 @@ standard library, is followed but never reported.
 | `--shard INDEX/COUNT` | Parse only one slice of the units: sorted by path, every COUNTth from the INDEXth on. Needs `--save`. See [Splitting a run into shards](#splitting-a-run-into-shards). |
 | `--save PATH` | Write what the parsed units hold to PATH for a later `--merge`, and report nothing. |
 | `--merge PATH...` | Parse nothing: merge the scans the shards saved and report as one whole run would. |
+| `--cache DIR` | Keep each unit's scan in DIR and reuse it on a later run while nothing it depends on has changed. Not with `--merge`. See [Reusing scans between runs](#reusing-scans-between-runs). |
 | `--quiet` | Print nothing; report through the exit code. |
 | `--count` | Print only how many definitions are dead. |
 | `--verbose` | Print each step as it happens, then a summary. See [Verbose output](#verbose-output). |
@@ -115,7 +116,7 @@ standard library, is followed but never reported.
 | --- | --- |
 | 0 | Nothing is dead, or a shard saved its scan |
 | 1 | Something is dead |
-| 2 | The build directory or its `compile_commands.json` is missing or unreadable, a unit failed to parse or its syntax tree could not be read, libclang or its Python bindings could not be found or loaded, a `--root` or `--roots-declared-in` named nothing, or a saved scan could not be written, read or merged with the others |
+| 2 | The build directory or its `compile_commands.json` is missing or unreadable, a unit failed to parse or its syntax tree could not be read, libclang or its Python bindings could not be found or loaded, a `--root` or `--roots-declared-in` named nothing, a saved scan could not be written, read or merged with the others, or the cache directory could not be made, written or cleared |
 
 ### Output
 
@@ -164,6 +165,21 @@ still being parsed is named again every 30 seconds. A unit that fails is
 named as `Failed`, and its errors are printed right away and again in
 the list at the end, after the count of errors. Errors and warnings go
 to standard error, and everything else goes to standard output.
+
+With `--cache`, the lines before the first unit name the cache
+directory, each unit reused from it is named before any parse starts,
+and a run that removed what it did not use from the cache counts what
+it removed:
+
+```text
+Cache: .definition-cache
+Jobs: 2
+
+Reused [1/2]: src/main.cpp from the cache
+Parsing [2/2]: src/shapes.cpp
+Parsed [2/2]: src/shapes.cpp in 0.9s (parse 0.7s, walk 0.2s)
+Removed 3 file(s) this run did not use from the cache.
+```
 
 ## Splitting a run into shards
 
@@ -215,6 +231,40 @@ before it, as above, or after `--`. A saved scan holds absolute paths,
 so every shard and the merging run must see the checkout at the same
 path, as the jobs of one GitHub Actions workflow do. A scan saved at
 another path is refused, since its trees differ.
+
+## Reusing scans between runs
+
+`--cache DIR` keeps what the parse of each unit found in DIR. A later
+run with the same DIR reuses it in place of parsing the unit again, as
+long as none of what the scan depends on has changed:
+
+- the unit's compile command
+- the content of every file the unit read: its source and each header
+  it included, system headers too
+- the libclang library, its Python bindings and the version of the tool
+- the trees, `--root`, `--roots-declared-in` and `--exclude`
+
+A run with a cache reports exactly what it would without one: the same
+findings, summary and exit code. A unit whose entry is missing, stale or
+unreadable is parsed again and its entry written anew, so a damaged file
+in DIR never makes a run skip a unit.
+
+A unit's entry lists the files it read, with a hash of each, and the
+parts that hold what it found. Each part holds what was found in one
+file, so the units that include one header share its part, and DIR
+grows with the code rather than with the number of units. A run in
+which no unit failed then removes from DIR every entry and part it did
+not use, so DIR holds only what the last run needs. A file in DIR that
+the tool did not write is left alone.
+
+Each shard of a split run keeps a DIR of its own: a run removes what its
+own units did not use, so shards that shared one would remove each
+other's entries. `--merge` parses nothing and takes no cache.
+
+A file the unit looked for and did not find is not recorded. A header
+added later that the unit would now find before the one it read, or one
+that a `__has_include` would now find, does not make the unit parse
+again: empty DIR after such a change.
 
 ## Parsing with the build's clang
 
@@ -355,6 +405,29 @@ whose repository its `llvm.sh` script adds:
     roots-declared-in: include/vpi_user.h include/svdpi.h
     trees: src
     verbose: true
+```
+
+Reusing the scans of the last run, with a cache saved under a new key
+on each commit, since a key once saved is never updated, and restored
+from the newest key that shares its prefix:
+
+```yaml
+- name: Restore the scans of the last run
+  uses: actions/cache@v6
+  with:
+    key: definition-scans-${{ github.sha }}
+    path: .definition-cache
+    restore-keys: definition-scans-
+```
+
+```yaml
+- name: Assert every definition is reached from a root
+  uses: 10U-Labs/assert-cpp-definition-is-used@latest
+  with:
+    build-dir: build
+    cache: .definition-cache
+    libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
+    trees: src
 ```
 
 Over shared test code, where the test programs are the program:

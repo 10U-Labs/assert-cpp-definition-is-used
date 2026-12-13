@@ -8,13 +8,15 @@ from typing import TYPE_CHECKING
 
 import pytest
 from test_read_sample import read_sample
-from test_trees import DATABASE
+from test_trees import CACHING, DATABASE
 
 from assert_cpp_definition_is_used.cli import main
 
 if TYPE_CHECKING:
     from test_fixture_types import (
+        CachedAndFresh,
         ExitCodeOf,
+        Filled,
         MergeAfter,
         Ran,
         RunCli,
@@ -165,5 +167,29 @@ def whole_and_split_fixture(
         write_tree(files)
         shards = {f"shard-{index}.json": f"{index}/{count}" for index in range(1, count + 1)}
         return run_cli(args), run_cli(save_shards(shards, args))
+
+    return both
+
+
+@pytest.fixture(name="filled")
+def filled_fixture(write_tree: WriteTree, run_cli: RunCli) -> Filled:
+    def fill(files: dict[str, str], args: list[str]) -> Path:
+        root = write_tree(files)
+        run_cli([*CACHING, *args])
+        return root
+
+    return fill
+
+
+@pytest.fixture(name="cached_and_fresh")
+def cached_and_fresh_fixture(
+    filled: Filled, run_cli: RunCli, request: pytest.FixtureRequest
+) -> CachedAndFresh:
+    def both(files: dict[str, str], changes: dict[str, str], args: list[str]) -> tuple[Ran, Ran]:
+        root = filled(files, args)
+        for relative, name in changes.items():
+            content = read_sample(request.path.parent, name)
+            (root / relative).write_text(content, encoding="utf-8")
+        return run_cli([*CACHING, *args]), run_cli(args)
 
     return both

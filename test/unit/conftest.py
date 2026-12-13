@@ -26,9 +26,10 @@ from test_doubles import (
 )
 from test_trees import SHARD_RUN
 
-from assert_cpp_definition_is_used import bindings, cli, scanner, shards
+from assert_cpp_definition_is_used import bindings, cache, cli, scanner, shards
 from assert_cpp_definition_is_used.cli import Plan
-from assert_cpp_definition_is_used.scanner import Outcome, Request, Scan, ScanError, Unit
+from assert_cpp_definition_is_used.facts import Scan
+from assert_cpp_definition_is_used.scanner import Outcome, Request, ScanError, Unit
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
         ShardRun,
     )
 
+    from assert_cpp_definition_is_used.cache import Store
     from assert_cpp_definition_is_used.scanner import Progress
 
 
@@ -82,12 +84,22 @@ def fixed_release_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shards, "version", lambda _name: RELEASE)
 
 
-@pytest.fixture(name="memory_files")
-def memory_files_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+@pytest.fixture(name="memory_disk")
+def memory_disk_fixture(monkeypatch: pytest.MonkeyPatch) -> MemoryFiles:
     memory = MemoryFiles()
-    monkeypatch.setattr(scanner, "open", memory.open_file, raising=False)
-    monkeypatch.setattr(shards, "open", memory.open_file, raising=False)
-    return memory.files
+    path = SimpleNamespace(basename=posixpath.basename, exists=memory.exists, join=posixpath.join)
+    system = SimpleNamespace(
+        listdir=memory.listdir, makedirs=memory.makedirs, path=path, remove=memory.remove
+    )
+    for module in (scanner, shards, cache):
+        monkeypatch.setattr(module, "open", memory.open_file, raising=False)
+    monkeypatch.setattr(cache, "os", system)
+    return memory
+
+
+@pytest.fixture(name="memory_files")
+def memory_files_fixture(memory_disk: MemoryFiles) -> dict[str, str]:
+    return memory_disk.files
 
 
 @pytest.fixture(name="database_holds")
@@ -203,7 +215,7 @@ def pools_fixture(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
 
     monkeypatch.setattr(scanner, "ProcessPoolExecutor", opener("process"))
     monkeypatch.setattr(scanner, "ThreadPoolExecutor", opener("thread"))
-    monkeypatch.setattr(scanner, "start_worker", lambda _request: None)
+    monkeypatch.setattr(scanner, "start_worker", lambda _request, _store: None)
     monkeypatch.setattr(scanner, "scan_in_worker", scanned)
     return created
 
@@ -239,13 +251,17 @@ def database_lists_fixture(monkeypatch: pytest.MonkeyPatch) -> DatabaseLists:
 
 @pytest.fixture(name="scan_finds")
 def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
-    def finds(plan: Plan, result: Scan) -> list[int]:
-        jobs: list[int] = []
+    def finds(plan: Plan, result: Scan) -> list[tuple[int, Store | None]]:
+        calls: list[tuple[int, Store | None]] = []
 
         def scanned(
-            units: Sequence[Unit], _request: Request, count: int, progress: Progress
+            units: Sequence[Unit],
+            _request: Request,
+            count: int,
+            progress: Progress,
+            store: Store | None,
         ) -> Scan:
-            jobs.append(count)
+            calls.append((count, store))
             for number, unit in enumerate(units, 1):
                 progress.started(number, unit)
                 progress.finished(number, unit, Outcome(result, 1.0))
@@ -253,7 +269,7 @@ def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
 
         monkeypatch.setattr(cli, "prepare", lambda _args: plan)
         monkeypatch.setattr(cli, "scan", scanned)
-        return jobs
+        return calls
 
     return finds
 
@@ -261,9 +277,7 @@ def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
 @pytest.fixture(name="scan_breaks")
 def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
     def breaks(plan: Plan, message: str) -> None:
-        def scanned(
-            _units: Sequence[Unit], _request: Request, _jobs: int, _progress: Progress
-        ) -> Scan:
+        def scanned(*_arguments: object) -> Scan:
             raise ScanError(message)
 
         monkeypatch.setattr(cli, "prepare", lambda _args: plan)

@@ -10,6 +10,7 @@ import pytest
 from test_doubles import BINDINGS, LIBCLANG
 from test_trees import RUN
 
+from assert_cpp_definition_is_used.cache import Store
 from assert_cpp_definition_is_used.cli import (
     DEFAULT_ROOT,
     EXIT_ERROR,
@@ -32,16 +33,8 @@ from assert_cpp_definition_is_used.cli import (
     tally,
     unnamed_roots,
 )
-from assert_cpp_definition_is_used.scanner import (
-    Definition,
-    Outcome,
-    Request,
-    Roots,
-    Scan,
-    ScanError,
-    Site,
-    Unit,
-)
+from assert_cpp_definition_is_used.facts import Definition, Roots, Scan, Site
+from assert_cpp_definition_is_used.scanner import Outcome, Request, ScanError, Unit
 
 if TYPE_CHECKING:
     from test_fixture_types import DatabaseLists, RunCli, ScanBreaks, ScanFinds
@@ -51,6 +44,7 @@ LATER = replace(DEAD, line=9, name="pong")
 FOUND = [Unit(path="/work/src/a.cpp", arguments=())]
 MISSING = ["--build-dir", "build", "absent"]
 BROKEN_WALK = "src/a.cpp: cannot walk: TypeError: boom"
+STORE = Store("cache", "id")
 UNIT = Unit(path="/elsewhere/src/a.cpp", arguments=())
 START = Site("/elsewhere/src/a.cpp", 4, 2, "start")
 WARNED = "Warning: falling back to every entity named start: /elsewhere/src/a.cpp:4:2\n"
@@ -141,6 +135,12 @@ class TestParser:
     def test_root_names_drop_a_leading_scope(self) -> None:
         assert root_names(["::app::run", "main"]) == ["app::run", "main"]
 
+    def test_cache_defaults_to_none(self) -> None:
+        assert _args("src").cache is None
+
+    def test_cache_names_a_directory(self) -> None:
+        assert _args("--cache", "cache", "src").cache == "cache"
+
 
 @pytest.mark.unit
 class TestExisting:
@@ -200,6 +200,14 @@ class TestPrepare:
     def test_carries_each_exclusion(self, database_lists: DatabaseLists) -> None:
         plan = _prepared(database_lists, "--exclude", "*.pb.cc", "src")
         assert plan.request.exclude == ("*.pb.cc",)
+
+    def test_opens_no_cache_unless_asked(self, database_lists: DatabaseLists) -> None:
+        assert _prepared(database_lists, "src").store is None
+
+    @pytest.mark.usefixtures("memory_files")
+    def test_opens_the_cache_it_is_given(self, database_lists: DatabaseLists) -> None:
+        store = _prepared(database_lists, "--cache", "cache", "src").store
+        assert store is not None and store.directory == "cache"
 
     def test_refuses_sources_with_no_unit(self, database_lists: DatabaseLists) -> None:
         database_lists([])
@@ -270,6 +278,16 @@ class TestOutput:
     def test_announce_names_the_bindings(self, capsys: pytest.CaptureFixture[str]) -> None:
         announce(_plan(), 1)
         assert "Bindings: /opt/clang\n" in _printed(capsys)
+
+    def test_announce_names_the_cache(self, capsys: pytest.CaptureFixture[str]) -> None:
+        announce(replace(_plan(), store=STORE), 1)
+        assert "Cache: cache\nJobs: 1\n" in _printed(capsys)
+
+    def test_announce_names_no_cache_unless_given(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        announce(_plan(), 1)
+        assert "Cache:" not in _printed(capsys)
 
     def test_announce_counts_no_more_jobs_than_units(
         self, capsys: pytest.CaptureFixture[str]
@@ -344,6 +362,20 @@ class TestLoud:
         Loud(1).waiting(1, UNIT, 30.0)
         assert _printed(capsys) == "Still parsing [1/1]: /elsewhere/src/a.cpp after 30.0s\n"
 
+    def test_names_a_unit_it_reused(self, capsys: pytest.CaptureFixture[str]) -> None:
+        Loud(3).reused(2, UNIT, Outcome(Scan()))
+        assert _printed(capsys) == "Reused [2/3]: /elsewhere/src/a.cpp from the cache\n"
+
+    def test_warns_of_a_fallback_a_reused_unit_holds(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        Loud(1).reused(1, UNIT, Outcome(Scan(sites={START})))
+        assert _complained(capsys) == WARNED
+
+    def test_counts_what_it_pruned(self, capsys: pytest.CaptureFixture[str]) -> None:
+        Loud(1).pruned(3)
+        assert _printed(capsys) == "Removed 3 file(s) this run did not use from the cache.\n"
+
 
 @pytest.mark.unit
 class TestMain:
@@ -386,9 +418,17 @@ class TestMain:
         assert run_cli(["--verbose", *RUN])[2] == "Error: boom\nError: boom\n"
 
     def test_scans_with_the_jobs_asked_for(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
-        jobs = scan_finds(_plan(), Scan())
+        calls = scan_finds(_plan(), Scan())
         run_cli(["--jobs", "3", *RUN])
-        assert jobs == [3]
+        assert calls == [(3, None)]
+
+    def test_scans_with_the_cache_it_opened(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
+        calls = scan_finds(replace(_plan(), store=STORE), Scan())
+        run_cli(RUN)
+        assert calls[0][1] is STORE
+
+    def test_a_cache_with_merge_is_a_usage_error(self, run_cli: RunCli) -> None:
+        assert run_cli(["--cache", "cache", *RUN, "--merge", "a.json"])[0] == EXIT_ERROR
 
     def test_a_scan_error_exits_two(self, scan_finds: ScanFinds, run_cli: RunCli) -> None:
         scan_finds(_plan(), Scan(errors=["boom"]))

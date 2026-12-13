@@ -6,13 +6,16 @@ import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NoReturn
 
+from .cache import open_store
 from .scanner import HEARTBEAT, Progress, Request, ScanError, display, load, read_units, scan
 from .shards import Saved, combine, disagreements, read_saved, save
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .scanner import Definition, Outcome, Scan, Site, Unit
+    from .cache import Store
+    from .facts import Definition, Scan, Site
+    from .scanner import Outcome, Unit
 
 EXIT_SUCCESS = 0
 EXIT_FINDINGS = 1
@@ -28,6 +31,7 @@ class Plan:
     database: str
     listed: list[Unit] = field(default_factory=list)
     shard: tuple[int, int] = (1, 1)
+    store: Store | None = None
 
 
 def positive(value: str) -> int:
@@ -139,6 +143,16 @@ def create_parser() -> argparse.ArgumentParser:
         help=(
             "Parse only one slice of the translation units: sorted by path, every COUNTth "
             "unit from the INDEXth on. Needs --save."
+        ),
+    )
+
+    parser.add_argument(
+        "--cache",
+        metavar="DIR",
+        help=(
+            "Keep each translation unit's scan in DIR and reuse it on a later run while "
+            "the unit's compile command, every file it read, the libclang and this tool "
+            "stay the same. Each run removes from DIR what it did not use."
         ),
     )
 
@@ -254,6 +268,7 @@ def prepare(args: argparse.Namespace) -> Plan:
         database=database,
         listed=units,
         shard=(index, count),
+        store=open_store(args.cache, request) if args.cache else None,
     )
 
 
@@ -307,6 +322,12 @@ class Loud(Progress):
     def _which(self, number: int, unit: Unit) -> str:
         return f"[{number}/{self.total}]: {display(unit.path)}"
 
+    def _warn(self, sites: set[Site]) -> None:
+        fresh = sites - self.warned
+        for site in sorted(fresh, key=lambda s: (s.path, s.line, s.column, s.name)):
+            complain("Warning", fallback(site))
+        self.warned.update(fresh)
+
     def started(self, number: int, unit: Unit) -> None:
         say(f"Parsing {self._which(number, unit)}")
 
@@ -320,13 +341,17 @@ class Loud(Progress):
             say(f"Parsed {self._which(number, unit)} in {took} ({steps})")
         for error in part.errors:
             complain("Error", error)
-        fresh = part.sites - self.warned
-        for site in sorted(fresh, key=lambda s: (s.path, s.line, s.column, s.name)):
-            complain("Warning", fallback(site))
-        self.warned.update(fresh)
+        self._warn(part.sites)
 
     def waiting(self, number: int, unit: Unit, seconds: float) -> None:
         say(f"Still parsing {self._which(number, unit)} after {duration(seconds)}")
+
+    def reused(self, number: int, unit: Unit, outcome: Outcome) -> None:
+        say(f"Reused {self._which(number, unit)} from the cache")
+        self._warn(outcome.scan.sites)
+
+    def pruned(self, removed: int) -> None:
+        say(f"Removed {removed} file(s) this run did not use from the cache.")
 
 
 def announce_check(request: Request) -> None:
@@ -346,6 +371,8 @@ def announce(plan: Plan, jobs: int) -> None:
     announce_check(plan.request)
     say(f"Libclang: {plan.request.libclang}")
     say(f"Bindings: {plan.request.bindings}")
+    if plan.store is not None:
+        say(f"Cache: {plan.store.directory}")
     say(f"Jobs: {min(jobs, len(plan.units))}")
     say()
 
@@ -395,7 +422,7 @@ def report(
 
 def parsed(args: argparse.Namespace) -> tuple[Plan, Scan]:
     plan = prepare(args)
-    return plan, scan(plan.units, plan.request, args.jobs, listen(args, plan))
+    return plan, scan(plan.units, plan.request, args.jobs, listen(args, plan), plan.store)
 
 
 def keep(args: argparse.Namespace) -> None:
@@ -448,6 +475,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.shard and not args.save:
         parser.error("--shard needs --save")
+    if args.cache and args.merge:
+        parser.error("argument --cache: not allowed with argument --merge")
     if not (args.build_dir or args.merge):
         parser.error("the following arguments are required: --build-dir")
     try:

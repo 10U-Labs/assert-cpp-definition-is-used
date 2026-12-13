@@ -7,7 +7,8 @@ import pytest
 from test_doubles import RELEASE
 from test_saved import rewritten
 
-from assert_cpp_definition_is_used.scanner import Definition, Graph, Roots, Scan, ScanError, Site
+from assert_cpp_definition_is_used.facts import Definition, Graph, Roots, Scan, Site
+from assert_cpp_definition_is_used.scanner import ScanError
 from assert_cpp_definition_is_used.shards import (
     Saved,
     combine,

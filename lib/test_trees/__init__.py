@@ -60,3 +60,6 @@ POOL_RUN = ["--build-dir", "build", "--jobs", "2", "src"]
 TESTED_RUN = ["--build-dir", "build", "--sources", "src", "--sources", "test", "src"]
 DECLARED_RUN = ["--build-dir", "build", "--roots-declared-in", "include/api.h", "src"]
 NAMED_RUN = ["--build-dir", "build", "--root", "::app::run", "src"]
+CACHE = "cache"
+CACHING = ["--cache", CACHE]
+STRAY = f"{'0' * 64}.json"

@@ -6,14 +6,15 @@ import posixpath
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from types import ModuleType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import IO, TYPE_CHECKING, Any, ClassVar
 
 from assert_cpp_definition_is_used.bindings import MODULE, PACKAGE
 from assert_cpp_definition_is_used.scanner import Progress, ScanError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
+    from assert_cpp_definition_is_used.facts import Scan
     from assert_cpp_definition_is_used.scanner import Outcome, Unit
 
 WORK = "/work"
@@ -217,9 +218,13 @@ class FakeTranslationUnit:
     cursor: FakeCursor
     diagnostics: tuple[FakeDiagnostic, ...] = ()
     leading: tuple[str, ...] = ()
+    includes: tuple[str, ...] = ()
 
     def get_tokens(self, **_where: object) -> list[FakeToken]:
         return [FakeToken(spelling) for spelling in self.leading]
+
+    def get_includes(self) -> Iterator[SimpleNamespace]:
+        return iter(SimpleNamespace(include=SimpleNamespace(name=name)) for name in self.includes)
 
 
 @dataclass
@@ -353,6 +358,12 @@ class Recorder(Progress):
     def waiting(self, number: int, unit: Unit, seconds: float) -> None:
         self.heard.append(("waiting", number))
 
+    def reused(self, number: int, unit: Unit, outcome: Outcome) -> None:
+        self.heard.append(("reused", number))
+
+    def pruned(self, removed: int) -> None:
+        self.heard.append(("pruned", removed))
+
 
 class KeptFile(io.StringIO):
     def __init__(self, files: dict[str, str], path: str) -> None:
@@ -366,16 +377,67 @@ class KeptFile(io.StringIO):
         super().close()
 
 
+def _missing(path: str) -> FileNotFoundError:
+    return FileNotFoundError(f"No such file or directory: '{path}'")
+
+
 @dataclass
 class MemoryFiles:
     files: dict[str, str] = field(default_factory=dict)
+    folders: set[str] = field(default_factory=set)
 
-    def open_file(self, path: str, mode: str = "r", **_options: object) -> io.StringIO:
+    def open_file(self, path: str, mode: str = "r", **_options: object) -> IO[Any]:
         if "absent" in path:
-            raise FileNotFoundError(f"No such file or directory: '{path}'")
+            raise _missing(path)
         if mode == "w":
             return KeptFile(self.files, path)
+        if path not in self.files:
+            raise _missing(path)
+        if mode == "rb":
+            return io.BytesIO(self.files[path].encode("utf-8"))
         return io.StringIO(self.files[path])
+
+    def makedirs(self, path: str, **_options: object) -> None:
+        if "absent" in path:
+            raise _missing(path)
+        self.folders.add(path)
+
+    def exists(self, path: str) -> bool:
+        return path in self.files
+
+    def listdir(self, path: str) -> list[str]:
+        if "absent" in path:
+            raise _missing(path)
+        inside = (name for name in self.files if posixpath.dirname(name) == path)
+        return sorted(posixpath.basename(name) for name in inside)
+
+    def remove(self, path: str) -> None:
+        if path not in self.files:
+            raise _missing(path)
+        del self.files[path]
+
+
+@dataclass
+class FakeStore:
+    recalled: dict[str, Scan] = field(default_factory=dict)
+    named: list[Scan] = field(default_factory=list)
+    kept: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
+    pruned: list[list[str]] = field(default_factory=list)
+    removes: int = 0
+
+    def name(self, part: Scan) -> str:
+        self.named.append(part)
+        return f"part-{len(self.named)}"
+
+    def keep(self, unit: Unit, read: Sequence[str], parts: Sequence[str]) -> None:
+        self.kept[unit.path] = (list(read), list(parts))
+
+    def recall(self, unit: Unit) -> Scan | None:
+        return self.recalled.get(unit.path)
+
+    def prune(self, units: Sequence[Unit]) -> int:
+        self.pruned.append([unit.path for unit in units])
+        return self.removes
 
 
 def open_library(path: str, _cindex: ModuleType) -> None:

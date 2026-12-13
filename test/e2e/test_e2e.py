@@ -18,7 +18,14 @@ from test_trees import (
 )
 
 if TYPE_CHECKING:
-    from test_fixture_types import ExitCodeOf, StderrOf, StdoutOf, WholeAndSplit, WriteTree
+    from test_fixture_types import (
+        CachedAndFresh,
+        ExitCodeOf,
+        StderrOf,
+        StdoutOf,
+        WholeAndSplit,
+        WriteTree,
+    )
 
 STANDARD_FINDINGS = "src/main.cpp:14:5: function unused is reached from no root\n"
 
@@ -51,6 +58,18 @@ class TestTheCommandAsAStep:
     ) -> None:
         whole, split = whole_and_split(WIDE, 2, POOL_RUN)
         assert split == whole
+
+    def test_a_cached_pool_reports_what_a_fresh_one_does(
+        self, cached_and_fresh: CachedAndFresh
+    ) -> None:
+        cached, fresh = cached_and_fresh(WIDE, {}, POOL_RUN)
+        assert cached == fresh
+
+    def test_a_cached_run_after_a_change_reports_what_a_fresh_one_does(
+        self, cached_and_fresh: CachedAndFresh
+    ) -> None:
+        cached, fresh = cached_and_fresh(MUTUAL, {"src/main.cpp": "clean/main.cpp"}, RUN)
+        assert cached == fresh
 
     def test_verbose_names_each_unit_a_pool_parses(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(WIDE, ["--verbose", *POOL_RUN]).count("Parsed [") == 2

@@ -6,19 +6,29 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from test_saved import rewritten
-from test_trees import TWO_SHARDS
+from test_trees import CACHE, CACHING, TWO_SHARDS
 
 from assert_cpp_definition_is_used import bindings, scanner
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
     from types import ModuleType
 
-    from test_fixture_types import MergeChanged, Ran, RunCli, SaveShards, ScanOf, WriteTree
+    from test_fixture_types import (
+        Filled,
+        MergeChanged,
+        Ran,
+        ReadOnly,
+        RunCli,
+        SaveShards,
+        ScanOf,
+        Spoiled,
+        WriteTree,
+    )
 
-    from assert_cpp_definition_is_used.scanner import Scan
+    from assert_cpp_definition_is_used.facts import Scan
 
 FLAG_ENUM_KIND = 437
 PREDEFINED_SUGAR_KIND = 182
@@ -119,3 +129,30 @@ def merge_changed_fixture(
         return run_cli(merging)
 
     return merged
+
+
+@pytest.fixture(name="spoiled")
+def spoiled_fixture(filled: Filled, run_cli: RunCli) -> Spoiled:
+    def both(
+        files: dict[str, str], folder: str, changes: dict[str, object], args: list[str]
+    ) -> tuple[Ran, Ran]:
+        root = filled(files, args)
+        for kept in (root / CACHE / folder).iterdir():
+            changed = rewritten(kept.read_text(encoding="utf-8"), **changes)
+            kept.write_text(changed, encoding="utf-8")
+        return run_cli([*CACHING, *args]), run_cli(args)
+
+    return both
+
+
+@pytest.fixture(name="read_only")
+def read_only_fixture() -> Iterator[ReadOnly]:
+    locked: list[Path] = []
+
+    def lock(folder: Path) -> None:
+        folder.chmod(0o555)
+        locked.append(folder)
+
+    yield lock
+    for folder in locked:
+        folder.chmod(0o755)

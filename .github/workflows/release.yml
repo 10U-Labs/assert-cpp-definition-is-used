@@ -49,6 +49,23 @@ jobs:
         run: |
           test ! -e pwned-by-eval
           test ! -e pwned-by-expansion
+      - name: Fill a cache over the clean sample
+        uses: ./
+        with:
+          build-dir: step/clean/build
+          cache: step/cache
+          libclang: ${{ env.LIBCLANG }}
+          trees: step/clean
+      - name: Reuse the cache over the clean sample
+        uses: ./
+        with:
+          build-dir: step/clean/build
+          cache: step/cache
+          libclang: ${{ env.LIBCLANG }}
+          trees: step/clean
+          verbose: true
+      - name: Assert the cache kept the unit it reused
+        run: test -n "$(ls step/cache/units)"
       - continue-on-error: true
         id: dead
         name: Run the action over a dead cycle

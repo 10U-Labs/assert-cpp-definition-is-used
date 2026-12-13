@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from importlib.metadata import version
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from .scanner import Definition, Graph, Roots, Scan, ScanError, Site, read_json
+from .facts import Scan, decode, encode
+from .scanner import ScanError, read_json
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -27,44 +28,6 @@ def release() -> str:
     return version(DISTRIBUTION)
 
 
-def _lists(mapping: dict[str, set[str]]) -> dict[str, list[str]]:
-    return {key: sorted(values) for key, values in mapping.items()}
-
-
-def _sets(mapping: dict[str, list[str]]) -> dict[str, set[str]]:
-    return {key: set(values) for key, values in mapping.items()}
-
-
-def _encode(scan: Scan) -> dict[str, object]:
-    return {
-        "definitions": {key: astuple(found) for key, found in scan.definitions.items()},
-        "edges": _lists(scan.graph.edges),
-        "fallbacks": _lists(scan.graph.fallbacks),
-        "names": _lists(scan.graph.names),
-        "initialized": sorted(scan.roots.initialized),
-        "named": _lists(scan.roots.named),
-        "declared": _lists(scan.roots.declared),
-        "sites": sorted(astuple(site) for site in scan.sites),
-    }
-
-
-def _decode(data: dict[str, Any]) -> Scan:
-    return Scan(
-        definitions={key: Definition(*row) for key, row in data["definitions"].items()},
-        graph=Graph(
-            edges=_sets(data["edges"]),
-            fallbacks=_sets(data["fallbacks"]),
-            names=_sets(data["names"]),
-        ),
-        roots=Roots(
-            initialized=set(data["initialized"]),
-            named=_sets(data["named"]),
-            declared=_sets(data["declared"]),
-        ),
-        sites={Site(*row) for row in data["sites"]},
-    )
-
-
 def save(saved: Saved) -> None:
     document = {
         "format": FORMAT,
@@ -72,7 +35,7 @@ def save(saved: Saved) -> None:
         "shard": saved.shard,
         "units": saved.units,
         "options": saved.options,
-        "scan": _encode(saved.scan),
+        "scan": encode(saved.scan),
     }
     try:
         with open(saved.path, "w", encoding="utf-8") as handle:
@@ -95,7 +58,7 @@ def read_saved(path: str) -> Saved:
             shard=(int(index), int(count)),
             units=tuple(data["units"]),
             options=dict(data["options"]),
-            scan=_decode(data["scan"]),
+            scan=decode(data["scan"]),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise ScanError(f"{path} holds a malformed scan: {error!r}") from error

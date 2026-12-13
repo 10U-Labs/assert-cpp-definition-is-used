@@ -14,13 +14,36 @@ from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Any
 
 from . import bindings
+from .facts import (
+    DECLARED,
+    DEFINITIONS,
+    EDGES,
+    FALLBACKS,
+    INITIALIZED,
+    NAMED,
+    NAMES,
+    SITES,
+    Definition,
+    Ledger,
+    Scan,
+    Site,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
     from concurrent.futures import Executor, Future
     from types import ModuleType
 
-    from clang.cindex import Cursor, Index, SourceLocation, SourceRange, Type
+    from clang.cindex import (
+        Cursor,
+        Index,
+        SourceLocation,
+        SourceRange,
+        TranslationUnit,
+        Type,
+    )
+
+    from .cache import Store
 
 FUNCTION_KINDS = frozenset(
     {
@@ -178,23 +201,6 @@ class ScanError(Exception):
 
 
 @dataclass(frozen=True)
-class Definition:
-    path: str
-    line: int
-    column: int
-    kind: str
-    name: str
-
-
-@dataclass(frozen=True)
-class Site:
-    path: str
-    line: int
-    column: int
-    name: str
-
-
-@dataclass(frozen=True)
 class Unit:
     path: str
     arguments: tuple[str, ...]
@@ -208,81 +214,6 @@ class Request:
     root_names: tuple[str, ...]
     root_headers: tuple[str, ...]
     exclude: tuple[str, ...]
-
-
-def _merge_sets(into: dict[str, set[str]], other: dict[str, set[str]]) -> None:
-    for key, values in other.items():
-        into.setdefault(key, set()).update(values)
-
-
-@dataclass
-class Graph:
-    edges: dict[str, set[str]] = field(default_factory=dict)
-    fallbacks: dict[str, set[str]] = field(default_factory=dict)
-    names: dict[str, set[str]] = field(default_factory=dict)
-
-    def link(self, owner: str, targets: Iterable[str]) -> None:
-        self.edges.setdefault(owner, set()).update(targets)
-
-    def merge(self, other: Graph) -> None:
-        _merge_sets(self.edges, other.edges)
-        _merge_sets(self.fallbacks, other.fallbacks)
-        _merge_sets(self.names, other.names)
-
-    def _targets(self, key: str) -> set[str]:
-        targets = set(self.edges.get(key, ()))
-        for name in self.fallbacks.get(key, ()):
-            targets.update(self.names.get(name, ()))
-        return targets
-
-    def reach(self, starts: Iterable[str]) -> set[str]:
-        reached = set(starts)
-        pending = list(reached)
-        while pending:
-            fresh = self._targets(pending.pop()) - reached
-            reached.update(fresh)
-            pending.extend(fresh)
-        return reached
-
-
-@dataclass
-class Roots:
-    initialized: set[str] = field(default_factory=set)
-    named: dict[str, set[str]] = field(default_factory=dict)
-    declared: dict[str, set[str]] = field(default_factory=dict)
-
-    def merge(self, other: Roots) -> None:
-        self.initialized.update(other.initialized)
-        _merge_sets(self.named, other.named)
-        _merge_sets(self.declared, other.declared)
-
-    def keys(self) -> set[str]:
-        keys = set(self.initialized)
-        for found in (*self.named.values(), *self.declared.values()):
-            keys.update(found)
-        return keys
-
-
-@dataclass
-class Scan:
-    definitions: dict[str, Definition] = field(default_factory=dict)
-    graph: Graph = field(default_factory=Graph)
-    roots: Roots = field(default_factory=Roots)
-    sites: set[Site] = field(default_factory=set)
-    errors: list[str] = field(default_factory=list)
-
-    def merge(self, other: Scan) -> None:
-        for key, definition in other.definitions.items():
-            self.definitions.setdefault(key, definition)
-        self.graph.merge(other.graph)
-        self.roots.merge(other.roots)
-        self.sites.update(other.sites)
-        self.errors.extend(other.errors)
-
-    def dead(self) -> list[Definition]:
-        reached = self.graph.reach(self.roots.keys())
-        found = (d for key, d in self.definitions.items() if key not in reached)
-        return sorted(found, key=lambda d: (d.path, d.line, d.column, d.name))
 
 
 @dataclass(frozen=True)
@@ -300,6 +231,12 @@ class Progress:
         pass
 
     def waiting(self, number: int, unit: Unit, seconds: float) -> None:
+        pass
+
+    def reused(self, number: int, unit: Unit, outcome: Outcome) -> None:
+        pass
+
+    def pruned(self, removed: int) -> None:
         pass
 
 
@@ -499,14 +436,19 @@ def _runs_code(cursor: Cursor) -> bool:
 
 
 class Walker:
-    def __init__(self, request: Request, library: Library) -> None:
+    def __init__(self, request: Request, library: Library, store: Store | None = None) -> None:
         self.request = request
         self.library = library
+        self.store = store
         self.scan = Scan()
+        self.ledger = Ledger()
         self.caches = Caches()
         self.leaves = frozenset(name.rsplit("::", 1)[-1] for name in request.root_names)
 
     def scan_unit(self, index: Index, unit: Unit) -> Outcome:
+        if self.store is None:
+            self.ledger = Ledger()
+        self.ledger.begin()
         self.scan = Scan()
         began = perf_counter()
         try:
@@ -523,12 +465,20 @@ class Walker:
             line, column = location.line, location.column
             self.scan.errors.append(f"{where}:{line}:{column}: {diagnostic.spelling}")
         if not failures:
-            try:
-                self._scope(translation_unit.cursor, None)
-            except Exception as error:
-                cause = f"{type(error).__name__}: {error}"
-                raise ScanError(f"{display(unit.path)}: cannot walk: {cause}") from error
+            self._walk(translation_unit, unit)
         return Outcome(self.scan, parsed - began, perf_counter() - parsed)
+
+    def _walk(self, translation_unit: TranslationUnit, unit: Unit) -> None:
+        try:
+            self._scope(translation_unit.cursor, None)
+        except Exception as error:
+            cause = f"{type(error).__name__}: {error}"
+            raise ScanError(f"{display(unit.path)}: cannot walk: {cause}") from error
+        self.scan = self.ledger.found()
+        if self.store is not None:
+            included = translation_unit.get_includes()
+            read = {unit.path, *(self._file(str(found.include.name)) for found in included)}
+            self.store.keep(unit, sorted(read), self.ledger.parts(self.store.name))
 
     def targets(self, referenced: Cursor) -> tuple[str, ...]:
         cache = self._key(referenced, referenced.get_usr())
@@ -605,28 +555,32 @@ class Walker:
         location = cursor.location
         seen = (key, path, location.line, location.column)
         if seen in self.caches.seen:
+            self.ledger.reuse(seen, path)
             return
         self.caches.seen.add(seen)
+        self.ledger.open()
         self._register(cursor, key, path, enclosing)
         if _kind(cursor) in SCOPED_KINDS:
             self._scope(cursor, key)
         else:
             self._body(cursor, key)
+        self.ledger.close(seen, path)
 
     def _register(self, cursor: Cursor, key: str, path: str, enclosing: str | None) -> None:
         spelling = cursor.spelling
         kind = _kind(cursor)
-        self.scan.graph.names.setdefault(spelling, set()).add(key)
+        self.ledger.note(NAMES, spelling, (key,))
         if kind in FUNCTION_KINDS:
             self._root(cursor, key, path)
         if enclosing is not None:
-            self.scan.graph.link(key, (enclosing,))
+            self.ledger.note(EDGES, key, (enclosing,))
             if _constructs(cursor) or self._guards(cursor):
-                self.scan.graph.link(enclosing, (key,))
+                self.ledger.note(EDGES, enclosing, (key,))
         if cursor.is_definition() and not _anonymous(spelling) and self._reported(path):
             labels = MEMBER_LABELS if _kind(cursor.semantic_parent) in CLASS_KINDS else LABELS
             location = cursor.location
-            self.scan.definitions.setdefault(
+            self.ledger.note(
+                DEFINITIONS,
                 key,
                 Definition(
                     path=path,
@@ -654,9 +608,9 @@ class Walker:
         if cursor.spelling in self.leaves:
             name = qualified_name(cursor)
             if name in self.request.root_names:
-                self.scan.roots.named.setdefault(name, set()).add(key)
+                self.ledger.note(NAMED, name, (key,))
         if path in self.request.root_headers:
-            self.scan.roots.declared.setdefault(path, set()).add(key)
+            self.ledger.note(DECLARED, path, (key,))
 
     def _body(self, cursor: Cursor, key: str) -> None:
         children = list(cursor.get_children())
@@ -664,7 +618,7 @@ class Walker:
             self._references(child, key)
         kind = _kind(cursor)
         if kind == "VAR_DECL" and cursor.is_definition() and self._initializes(cursor):
-            self.scan.roots.initialized.add(key)
+            self.ledger.note(INITIALIZED, key, ())
         if kind in FUNCTION_KINDS and children and _kind(children[-1]) == "UNEXPOSED_STMT":
             self._coroutine(cursor, key)
 
@@ -686,7 +640,7 @@ class Walker:
         elif kind in REFERENCE_KINDS:
             referenced = node.referenced
             if _followed(referenced):
-                self.scan.graph.link(owner, self.targets(referenced))
+                self.ledger.note(EDGES, owner, self.targets(referenced))
 
     def _dependent_name(self, node: Cursor, kind: str) -> str | None:
         if kind == "OVERLOADED_DECL_REF":
@@ -709,12 +663,13 @@ class Walker:
 
     def _fall_back(self, node: Cursor, owner: str, names: Iterable[str]) -> None:
         listed = tuple(names)
-        self.scan.graph.fallbacks.setdefault(owner, set()).update(listed)
+        self.ledger.note(FALLBACKS, owner, listed)
         path = self._path(node)
         if within(path, self.request.trees):
             location = node.location
             line, column = location.line, location.column
-            self.scan.sites.update(Site(path, line, column, name) for name in listed)
+            sites = tuple(Site(path, line, column, name) for name in listed)
+            self.ledger.note(SITES, path, sites)
 
     def _origin(self, cursor: Cursor) -> Cursor:
         template = self._template(cursor)
@@ -734,7 +689,7 @@ class Walker:
     ) -> list[Cursor]:
         members = [] if holder is None else _members(holder, names)
         for member in members:
-            self.scan.graph.link(owner, self.targets(member))
+            self.ledger.note(EDGES, owner, self.targets(member))
         return members
 
     def _range(self, node: Cursor, owner: str) -> None:
@@ -751,7 +706,7 @@ class Walker:
         children = list(node.get_children())
         if any(_kind(child) == "UNEXPOSED_DECL" for child in children):
             for member in self._fields(self._class_of(children[-1].type), set()):
-                self.scan.graph.link(owner, self.targets(member))
+                self.ledger.note(EDGES, owner, self.targets(member))
 
     def _fields(self, holder: Cursor | None, seen: set[str]) -> list[Cursor]:
         if holder is None or holder.get_usr() in seen:
@@ -818,10 +773,10 @@ def _members(holder: Cursor, names: Sequence[str]) -> list[Cursor]:
 _WORKER: dict[str, tuple[Walker, Index]] = {}
 
 
-def start_worker(request: Request) -> None:
+def start_worker(request: Request, store: Store | None) -> None:
     cindex = bindings.use(request.bindings)
     library = _open(request.libclang, cindex)
-    _WORKER["walker"] = (Walker(request, library), cindex.Index.create())
+    _WORKER["walker"] = (Walker(request, library, store), cindex.Index.create())
 
 
 def scan_in_worker(unit: Unit) -> Outcome:
@@ -842,10 +797,28 @@ def _merged(outcomes: dict[int, Outcome]) -> Scan:
     return total
 
 
-def _drive(pool: Executor, units: Sequence[Unit], workers: int, progress: Progress) -> Scan:
-    queued = deque(enumerate(units, 1))
+def _reuse(
+    store: Store, units: Sequence[Unit], progress: Progress, outcomes: dict[int, Outcome]
+) -> deque[tuple[int, Unit]]:
+    queued: deque[tuple[int, Unit]] = deque()
+    for number, unit in enumerate(units, 1):
+        found = store.recall(unit)
+        if found is None:
+            queued.append((number, unit))
+        else:
+            outcomes[number] = Outcome(found)
+            progress.reused(number, unit, outcomes[number])
+    return queued
+
+
+def _drive(
+    pool: Executor,
+    queued: deque[tuple[int, Unit]],
+    workers: int,
+    progress: Progress,
+    outcomes: dict[int, Outcome],
+) -> None:
     running: dict[Future[Outcome], tuple[int, Unit, float]] = {}
-    outcomes: dict[int, Outcome] = {}
 
     def submit() -> None:
         number, unit = queued.popleft()
@@ -864,22 +837,35 @@ def _drive(pool: Executor, units: Sequence[Unit], workers: int, progress: Progre
             progress.finished(number, unit, outcomes[number])
             if queued:
                 submit()
-    return _merged(outcomes)
+
+
+def _pool(workers: int, request: Request, store: Store | None) -> Executor:
+    initargs = (request, store)
+    if workers < 2:
+        return ThreadPoolExecutor(max_workers=1, initializer=start_worker, initargs=initargs)
+    return ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=get_context("spawn"),
+        initializer=start_worker,
+        initargs=initargs,
+    )
 
 
 def scan(
-    units: Sequence[Unit], request: Request, jobs: int, progress: Progress | None = None
+    units: Sequence[Unit],
+    request: Request,
+    jobs: int,
+    progress: Progress | None = None,
+    store: Store | None = None,
 ) -> Scan:
-    workers = min(jobs, len(units))
-    pool: Executor
-    if workers < 2:
-        pool = ThreadPoolExecutor(max_workers=1, initializer=start_worker, initargs=(request,))
-    else:
-        pool = ProcessPoolExecutor(
-            max_workers=workers,
-            mp_context=get_context("spawn"),
-            initializer=start_worker,
-            initargs=(request,),
-        )
-    with pool:
-        return _drive(pool, units, workers, progress or Progress())
+    heard = progress or Progress()
+    outcomes: dict[int, Outcome] = {}
+    queued = deque(enumerate(units, 1)) if store is None else _reuse(store, units, heard, outcomes)
+    workers = min(jobs, len(queued))
+    if workers:
+        with _pool(workers, request, store) as pool:
+            _drive(pool, queued, workers, heard, outcomes)
+    result = _merged(outcomes)
+    if store is not None and not result.errors:
+        heard.pruned(store.prune(units))
+    return result
