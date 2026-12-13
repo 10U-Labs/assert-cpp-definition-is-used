@@ -100,10 +100,9 @@ jobs:
           save: step/shard-2.json
           shard: 2/2
           trees: step/mutual
-      - name: Merge the shards with no build directory
+      - name: Merge the shards with no build directory or libclang
         uses: ./
         with:
-          libclang: ${{ env.LIBCLANG }}
           merge: step/shard-*.json
           trees: step/mutual
           verbose: true

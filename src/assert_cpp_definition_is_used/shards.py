@@ -79,6 +79,13 @@ def _gaps(saved: Sequence[Saved], count: int) -> list[str]:
     return problems
 
 
+def _apart(saved: Sequence[Saved], flag: str) -> list[str]:
+    if len({tuple(one.options.get(flag, [])) for one in saved}) < 2:
+        return []
+    shown = "; ".join(f"{one.path}: {_shown(one.options.get(flag, []))}" for one in saved)
+    return [f"the saved scans were saved with different {flag}: {shown}"]
+
+
 def disagreements(saved: Sequence[Saved], options: Mapping[str, list[str]]) -> list[str]:
     problems = [
         f"{one.path} was saved with {flag} {_shown(one.options.get(flag, []))}, "
@@ -87,6 +94,8 @@ def disagreements(saved: Sequence[Saved], options: Mapping[str, list[str]]) -> l
         for flag, wanted in options.items()
         if one.options.get(flag, []) != wanted
     ]
+    for flag in sorted({flag for one in saved for flag in one.options} - set(options)):
+        problems.extend(_apart(saved, flag))
     if len({one.units for one in saved}) > 1:
         problems.append("the saved scans split different lists of translation units")
     counts = sorted({one.shard[1] for one in saved})

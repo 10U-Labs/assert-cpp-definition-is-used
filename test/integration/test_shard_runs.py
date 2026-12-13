@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from test_fixture_types import (
         ExitCodeOf,
         MergeAfter,
+        MergeBare,
         MergeChanged,
         RunCli,
         StderrOf,
@@ -39,6 +40,8 @@ TWICE = "Error: shard 1/1 is saved more than once: a.json, b.json\n"
 COUNTS = "Error: the saved scans are shards of different counts: 2, 3\n"
 UNITS = "Error: the saved scans split different lists of translation units\n"
 ROOT = f"Error: {SHARD_FILE} was saved with --root app::run, not main\n"
+ELSEWHERE = "/elsewhere/libclang.so"
+APART = f"Error: the saved scans were saved with different --libclang: {SHARD_FILE}: {ELSEWHERE}; "
 
 
 def _summary(printed: str) -> str:
@@ -162,6 +165,16 @@ class TestMergeRun:
     def test_a_missing_file_is_named(self, stderr_of: StderrOf) -> None:
         complained = stderr_of(MUTUAL, [*RUN, "--merge", "absent.json"])
         assert complained.startswith("Error: Cannot read absent.json: ")
+
+    def test_given_no_libclang_reports_as_the_whole_run(
+        self, merge_bare: MergeBare, run_cli: RunCli
+    ) -> None:
+        assert merge_bare(MUTUAL, None, RUN) == run_cli(RUN)
+
+    def test_given_no_libclang_names_shards_given_different_ones(
+        self, merge_bare: MergeBare
+    ) -> None:
+        assert merge_bare(MUTUAL, ELSEWHERE, RUN)[2].startswith(APART)
 
     def test_a_shard_saved_with_other_roots_is_named(
         self, write_tree: WriteTree, run_cli: RunCli

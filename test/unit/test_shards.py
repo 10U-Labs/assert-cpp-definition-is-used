@@ -21,6 +21,7 @@ PATH = "a.json"
 PING = Definition(path="/work/src/a.cpp", line=3, column=6, kind="function", name="ping")
 PONG = replace(PING, line=9, name="pong")
 OPTIONS = {"trees": ["/work/src"], "--root": ["main"]}
+LINKED = {**OPTIONS, "--libclang": ["/opt/llvm/lib/libclang.so"]}
 FOUND = Scan(
     definitions={"c:@F@ping": PING},
     graph=Graph(
@@ -108,6 +109,17 @@ class TestDisagreements:
     def test_names_an_option_a_shard_was_saved_without(self) -> None:
         other = replace(WHOLE, options={"trees": ["/work/src"]})
         assert disagreements([other], OPTIONS) == ["a.json was saved with --root none, not main"]
+
+    def test_shards_that_agree_on_an_option_not_given_disagree_on_nothing(self) -> None:
+        linked = [replace(one, options=LINKED) for one in (FIRST, SECOND)]
+        assert not disagreements(linked, OPTIONS)
+
+    def test_names_an_option_not_given_that_the_shards_differ_on(self) -> None:
+        first = replace(FIRST, options=LINKED)
+        assert disagreements([first, SECOND], OPTIONS) == [
+            "the saved scans were saved with different --libclang: "
+            "a.json: /opt/llvm/lib/libclang.so; b.json: none"
+        ]
 
     def test_names_shards_that_split_different_units(self) -> None:
         other = replace(SECOND, units=("/work/src/b.cpp",))

@@ -200,7 +200,6 @@ assert-cpp-definition-is-used --build-dir build \
 
 # Once all 4 have saved their scans, on any one machine
 assert-cpp-definition-is-used \
-  --libclang /usr/lib/llvm-23/lib/libclang-23.so.1 \
   --roots-declared-in include/vpi_user.h \
   src --merge scan-*.json
 ```
@@ -217,14 +216,16 @@ header declares.
 
 The merging run parses nothing, so it needs neither the build directory
 nor libclang. It takes the trees and the `--sources`, `--exclude`,
-`--root`, `--roots-declared-in` and `--libclang` the shards took, and
-exits 2, saying why, unless each saved scan was made with them and with
-the same version of the tool, the scans are shards of one COUNT that
-split one list of units, and each INDEX is there exactly once. It then
-merges the scans in INDEX order and reports exactly what one whole run
-would: the same findings in the same order, the same `--verbose`
-summary, the same exit codes, and the same `--count`, `--quiet`,
-`--fail-fast` and `--warn-only`.
+`--root` and `--roots-declared-in` the shards took, and exits 2, saying
+why, unless each saved scan was made with them and with the same version
+of the tool, every shard was given the same `--libclang` or none, the
+scans are shards of one COUNT that split one list of units, and each
+INDEX is there exactly once. A `--libclang` given to the merging run is
+checked against the one the shards were given, and without one it takes
+theirs. It then merges the scans in INDEX order and reports exactly what
+one whole run would: the same findings in the same order, the same
+`--verbose` summary, the same exit codes, and the same `--count`,
+`--quiet`, `--fail-fast` and `--warn-only`.
 
 `--merge` takes every path up to the next option, so name the trees
 before it, as above, or after `--`. A saved scan holds absolute paths,
@@ -461,7 +462,6 @@ example as an artifact:
 - name: Report on the merged shards
   uses: 10U-Labs/assert-cpp-definition-is-used@latest
   with:
-    libclang: /usr/lib/llvm-23/lib/libclang-23.so.1
     merge: scan-*.json
     trees: src
 ```

@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from test_fixture_types import DatabaseLists, RunCli, ShardRun
 
 DEAD = Definition(path="/elsewhere/a.cpp", line=3, column=6, kind="function", name="ping")
+ELSEWHERE = "/elsewhere/libclang.so"
+LINKED = ("--libclang", LIBCLANG)
+RELINKED = f"Error: shard-1.json was saved with --libclang {LIBCLANG}, not {ELSEWHERE}\n"
 UNITS = [Unit(path=f"/work/src/{name}.cpp", arguments=()) for name in ("a", "b", "c")]
 REQUEST = Request(LIBCLANG, BINDINGS, ("/work/src",), ("main",), (), ())
 ROOTED = Scan(
@@ -53,11 +56,12 @@ def _announced(capsys: pytest.CaptureFixture[str], plan: Plan) -> str:
     return capsys.readouterr().out
 
 
-def _split(*scans: Scan) -> list[str]:
+def _split(*scans: Scan, linked: tuple[str, ...] = ()) -> list[str]:
     paths = [f"shard-{index}.json" for index in range(1, len(scans) + 1)]
     for index, (path, found) in enumerate(zip(paths, scans), 1):
         units = ("/work/src/a.cpp", "/work/src/b.cpp")
-        save(Saved(path, (index, len(scans)), units, settings(_args("src")), found))
+        options = settings(_args(*linked, "src"))
+        save(Saved(path, (index, len(scans)), units, options, found))
     return [*RUN, "--merge", *paths]
 
 
@@ -195,6 +199,13 @@ class TestMergeRun:
     def test_verbose_counts_every_unit_the_shards_split(self, run_cli: RunCli) -> None:
         printed = run_cli(["--verbose", *_split(Scan(), Scan())])[1]
         assert "\nTranslation units parsed: 2\n" in printed
+
+    def test_takes_the_libclang_the_shards_were_given(self, run_cli: RunCli) -> None:
+        assert run_cli(_split(_dead(), Scan(), linked=LINKED))[0] == EXIT_FINDINGS
+
+    def test_checks_a_libclang_it_is_given(self, run_cli: RunCli) -> None:
+        merging = ["--libclang", ELSEWHERE, *_split(Scan(), Scan(), linked=LINKED)]
+        assert run_cli(merging)[2].startswith(RELINKED)
 
     def test_a_missing_shard_exits_two(self, run_cli: RunCli) -> None:
         assert run_cli(_split(Scan(), Scan())[:-1])[0] == EXIT_ERROR

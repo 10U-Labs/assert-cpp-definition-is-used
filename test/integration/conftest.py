@@ -5,8 +5,9 @@ import os
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from test_saved import rewritten
-from test_trees import CACHE, CACHING, TWO_SHARDS
+from test_ran import ran
+from test_saved import relinked, rewritten
+from test_trees import CACHE, CACHING, SHARD_FILE, TWO_SHARDS
 
 from assert_cpp_definition_is_used import bindings, scanner
 from assert_cpp_definition_is_used.scanner import Request, load, read_units, scan
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
     from test_fixture_types import (
         Filled,
+        MergeBare,
         MergeChanged,
         Ran,
         ReadOnly,
@@ -127,6 +129,19 @@ def merge_changed_fixture(
         first = root / next(iter(TWO_SHARDS))
         first.write_text(rewritten(first.read_text(encoding="utf-8"), **changes), encoding="utf-8")
         return run_cli(merging)
+
+    return merged
+
+
+@pytest.fixture(name="merge_bare")
+def merge_bare_fixture(write_tree: WriteTree, save_shards: SaveShards) -> MergeBare:
+    def merged(files: dict[str, str], libclang: str | None, args: list[str]) -> Ran:
+        shard = write_tree(files) / SHARD_FILE
+        merging = save_shards(TWO_SHARDS, args)
+        if libclang is not None:
+            text = relinked(shard.read_text(encoding="utf-8"), libclang)
+            shard.write_text(text, encoding="utf-8")
+        return ran(merging)
 
     return merged
 

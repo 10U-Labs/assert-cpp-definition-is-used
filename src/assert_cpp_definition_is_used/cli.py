@@ -452,7 +452,10 @@ def merged(args: argparse.Namespace) -> tuple[int, Scan]:
         if args.verbose:
             index, count = saved[-1].shard
             say(f"Read shard {index}/{count} from {path}.")
-    problems = disagreements(saved, settings(args))
+    wanted = settings(args)
+    if not args.libclang:
+        del wanted["--libclang"]
+    problems = disagreements(saved, wanted)
     if problems:
         fail(problems)
     return len(saved[0].units), combine(saved)

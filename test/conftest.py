@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from test_ran import ran
 from test_read_sample import read_sample
 from test_trees import CACHING, DATABASE
-
-from assert_cpp_definition_is_used.cli import main
 
 if TYPE_CHECKING:
     from test_fixture_types import (
@@ -62,15 +59,7 @@ def libclang_flags_fixture() -> list[str]:
 @pytest.fixture(name="run_cli")
 def run_cli_fixture(libclang_flags: list[str]) -> RunCli:
     def runner(args: list[str]) -> tuple[int, str, str]:
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        exit_code = 0
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            try:
-                main([*libclang_flags, *args])
-            except SystemExit as exit_request:
-                exit_code = int(exit_request.code) if exit_request.code is not None else 0
-        return exit_code, stdout.getvalue(), stderr.getvalue()
+        return ran([*libclang_flags, *args])
 
     return runner
 
