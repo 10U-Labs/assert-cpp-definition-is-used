@@ -36,6 +36,7 @@ PONG = ("c:@F@pong", SOURCE, 2, 6)
 SHAPE = ("c:@S@Shape", HEADER, 3, 8)
 SQUARE = ("c:@S@Square", HEADER, 9, 8)
 AREA = ("c:@S@Shape@F@area", LISTED, 1, 7)
+SQUARE_AND_AREA = {"c:@S@Square", "c:@S@Shape@F@area"}
 
 
 def _definition(path: str, line: int, name: str = "widget") -> Definition:
@@ -58,6 +59,12 @@ def _entity(ledger: Ledger, seen: Seen, *inside: Callable[[], None]) -> None:
 
 def _names(part: Scan) -> set[str]:
     return set(part.graph.names)
+
+
+def _square_after_shape(ledger: Ledger) -> None:
+    _entity(ledger, SHAPE, lambda: _entity(ledger, AREA))
+    ledger.begin()
+    _entity(ledger, SQUARE, lambda: ledger.reuse(AREA, LISTED))
 
 
 @pytest.mark.unit
@@ -229,21 +236,17 @@ class TestLedgerParts:
 
     def test_a_member_skipped_inside_a_new_class_stays_in_its_part(self) -> None:
         ledger, store = Ledger(), FakeStore()
-        _entity(ledger, SHAPE, lambda: _entity(ledger, AREA))
-        ledger.begin()
-        _entity(ledger, SQUARE, lambda: ledger.reuse(AREA, LISTED))
+        _square_after_shape(ledger)
         ledger.parts(store.name)
-        assert _names(store.named[0]) == {"c:@S@Square", "c:@S@Shape@F@area"}
+        assert _names(store.named[0]) == SQUARE_AND_AREA
 
     def test_a_class_skipped_later_keeps_the_member_it_skipped(self) -> None:
         ledger, store = Ledger(), FakeStore()
-        _entity(ledger, SHAPE, lambda: _entity(ledger, AREA))
-        ledger.begin()
-        _entity(ledger, SQUARE, lambda: ledger.reuse(AREA, LISTED))
+        _square_after_shape(ledger)
         ledger.begin()
         ledger.reuse(SQUARE, HEADER)
         ledger.parts(store.name)
-        assert _names(store.named[0]) == {"c:@S@Square", "c:@S@Shape@F@area"}
+        assert _names(store.named[0]) == SQUARE_AND_AREA
 
     def test_a_file_touched_alike_again_is_gathered_once(self) -> None:
         ledger, store = Ledger(), FakeStore()

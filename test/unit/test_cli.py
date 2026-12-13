@@ -207,7 +207,7 @@ class TestPrepare:
     @pytest.mark.usefixtures("memory_files")
     def test_opens_the_cache_it_is_given(self, database_lists: DatabaseLists) -> None:
         store = _prepared(database_lists, "--cache", "cache", "src").store
-        assert store is not None and store.directory == "cache"
+        assert getattr(store, "directory", None) == "cache"
 
     def test_refuses_sources_with_no_unit(self, database_lists: DatabaseLists) -> None:
         database_lists([])

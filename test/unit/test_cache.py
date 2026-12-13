@@ -56,15 +56,15 @@ def _in(files: dict[str, str], folder: str) -> list[str]:
     return sorted(path for path in files if path.startswith(f"{CACHE}/{folder}/"))
 
 
-def _spoiled(files: dict[str, str], folder: str, text: str) -> Store:
-    for path in _in(files, folder):
-        files[path] = text
+def _spoiled(memory: dict[str, str], folder: str, text: str) -> Store:
+    for path in _in(memory, folder):
+        memory[path] = text
     return open_store(CACHE, REQUEST)
 
 
-def _changed(files: dict[str, str], folder: str, **fields: object) -> Store:
-    for path in _in(files, folder):
-        files[path] = rewritten(files[path], **fields)
+def _changed(memory: dict[str, str], folder: str, **fields: object) -> Store:
+    for path in _in(memory, folder):
+        memory[path] = rewritten(memory[path], **fields)
     return open_store(CACHE, REQUEST)
 
 
@@ -178,8 +178,8 @@ class TestRecall:
 
     def test_a_kept_unit_is_recalled_with_every_part(self, memory_files: dict[str, str]) -> None:
         _kept(memory_files, _ping(), _pong())
-        found = open_store(CACHE, REQUEST).recall(UNIT)
-        assert found is not None and set(found.graph.names) == {"ping", "pong"}
+        found = open_store(CACHE, REQUEST).recall(UNIT) or Scan()
+        assert set(found.graph.names) == {"ping", "pong"}
 
     def test_a_unit_whose_file_changed_is_not_recalled(self, memory_files: dict[str, str]) -> None:
         _kept(memory_files, _ping())
