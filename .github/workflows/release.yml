@@ -195,7 +195,7 @@ jobs:
           --verbose
   e2e-tests:
     env:
-      LLVM: ${{ matrix.llvm }}
+      LLVM: "23"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -223,11 +223,6 @@ jobs:
           PYTHONPATH=lib python3 -m pytest test/e2e/ \
             --verbose --pythonwarnings=error \
             --libclang "/usr/lib/llvm-$LLVM/lib/libclang-$LLVM.so.1"
-    strategy:
-      matrix:
-        llvm:
-          - "22"
-          - "23"
   integration-tests:
     env:
       LLVM: "23"

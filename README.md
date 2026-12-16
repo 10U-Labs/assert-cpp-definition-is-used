@@ -286,9 +286,9 @@ references inside a definition and passed over outside one, as an
 unexposed node is, and a type of a kind they do not list is taken to
 depend on no template parameter.
 
-Each release is tested with the libclang of LLVM 22 and of LLVM 23, each
-through its own bindings, apt.llvm.org's `python3-clang-22` and
-`python3-clang-23`, under a Python that `actions/setup-python` installs.
+Each release is tested with the libclang of LLVM 23 through its own
+bindings, apt.llvm.org's `python3-clang-23`, under a Python that
+`actions/setup-python` installs.
 
 ## What a definition is
 
