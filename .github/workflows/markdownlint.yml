@@ -3,6 +3,57 @@ concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
 jobs:
+  assert-no-comments:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-no-comments
+      - name: assert-no-comments
+        run: >-
+          assert-no-comments
+          --verbose
+          .github/actions/summarize-commits
+          .github/workflows/markdownlint.yml
+  assert-no-inline-directives:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-no-inline-directives
+      - name: assert-no-inline-directives
+        run: >-
+          assert-no-inline-directives
+          --tools markdownlint,yamllint
+          --verbose
+          ${{ github.workspace }}
+  assert-no-linter-config-files:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-no-linter-config-files
+      - name: assert-no-linter-config-files
+        run: >-
+          assert-no-linter-config-files
+          --linters markdownlint,yamllint
+          --verbose
+          ${{ github.workspace }}
   markdownlint:
     runs-on: ubuntu-latest
     steps:
@@ -16,6 +67,17 @@ jobs:
         run: npm install -g markdownlint-cli
       - name: markdownlint
         run: markdownlint --dot --disable MD013 -- '**/*.md'
+  summarize-commits:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions/summarize-commits
+      - name: Summarize pushed commits
+        uses: ./.github/actions/summarize-commits
   yamllint:
     runs-on: ubuntu-latest
     steps:
@@ -35,6 +97,7 @@ jobs:
           RULES="$EMPTY_LINES, $KEY_ORDERING, $TRUTHY"
           yamllint --strict --format github \
             --config-data "{extends: default, rules: {$RULES}}" \
+            .github/actions/summarize-commits/action.yml \
             .github/workflows/markdownlint.yml
 name: markdownlint
 on:
@@ -43,4 +106,5 @@ on:
       - main
     paths:
       - "**.md"
+      - ".github/actions/summarize-commits/**"
       - ".github/workflows/markdownlint.yml"

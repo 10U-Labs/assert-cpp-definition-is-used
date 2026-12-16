@@ -43,8 +43,8 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "e2e: end-to-end tests")
 
 
-@pytest.fixture(name="libclang")
-def libclang_fixture(request: pytest.FixtureRequest) -> str:
+@pytest.fixture
+def libclang(request: pytest.FixtureRequest) -> str:
     chosen = request.config.getoption("libclang")
     if chosen is None:
         pytest.fail("name the libclang to parse with: pytest --libclang PATH")
@@ -103,24 +103,24 @@ def run_over_fixture(write_tree: WriteTree, run_cli: RunCli) -> RunOver:
     return runner
 
 
-@pytest.fixture(name="stdout_of")
-def stdout_of_fixture(run_over: RunOver) -> StdoutOf:
+@pytest.fixture
+def stdout_of(run_over: RunOver) -> StdoutOf:
     def printed(files: dict[str, str], args: list[str]) -> str:
         return run_over(files, args)[1]
 
     return printed
 
 
-@pytest.fixture(name="stderr_of")
-def stderr_of_fixture(run_over: RunOver) -> StderrOf:
+@pytest.fixture
+def stderr_of(run_over: RunOver) -> StderrOf:
     def complained(files: dict[str, str], args: list[str]) -> str:
         return run_over(files, args)[2]
 
     return complained
 
 
-@pytest.fixture(name="exit_code_of")
-def exit_code_of_fixture(run_over: RunOver) -> ExitCodeOf:
+@pytest.fixture
+def exit_code_of(run_over: RunOver) -> ExitCodeOf:
     def exited(files: dict[str, str], args: list[str]) -> int:
         return run_over(files, args)[0]
 
@@ -137,10 +137,8 @@ def save_shards_fixture(run_cli: RunCli) -> SaveShards:
     return saved
 
 
-@pytest.fixture(name="merge_after")
-def merge_after_fixture(
-    write_tree: WriteTree, run_cli: RunCli, save_shards: SaveShards
-) -> MergeAfter:
+@pytest.fixture
+def merge_after(write_tree: WriteTree, run_cli: RunCli, save_shards: SaveShards) -> MergeAfter:
     def merged(files: dict[str, str], shards: dict[str, str], args: list[str]) -> Ran:
         write_tree(files)
         return run_cli(save_shards(shards, args))
@@ -148,8 +146,8 @@ def merge_after_fixture(
     return merged
 
 
-@pytest.fixture(name="whole_and_split")
-def whole_and_split_fixture(
+@pytest.fixture
+def whole_and_split(
     write_tree: WriteTree, run_cli: RunCli, save_shards: SaveShards
 ) -> WholeAndSplit:
     def both(files: dict[str, str], count: int, args: list[str]) -> tuple[Ran, Ran]:
@@ -170,8 +168,8 @@ def filled_fixture(write_tree: WriteTree, run_cli: RunCli) -> Filled:
     return fill
 
 
-@pytest.fixture(name="cached_and_fresh")
-def cached_and_fresh_fixture(
+@pytest.fixture
+def cached_and_fresh(
     filled: Filled, run_cli: RunCli, request: pytest.FixtureRequest
 ) -> CachedAndFresh:
     def both(files: dict[str, str], changes: dict[str, str], args: list[str]) -> tuple[Ran, Ran]:

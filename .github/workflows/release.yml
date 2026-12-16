@@ -3,6 +3,22 @@ concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
 jobs:
+  assert-every-dataclass-field-is-read:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-every-dataclass-field-is-read
+      - name: assert-every-dataclass-field-is-read
+        run: >-
+          assert-every-dataclass-field-is-read
+          --verbose
+          ${{ github.workspace }}/src
   assert-no-comments:
     runs-on: ubuntu-latest
     steps:
@@ -54,6 +70,22 @@ jobs:
           --linters markdownlint,mypy,pylint,yamllint
           --verbose
           ${{ github.workspace }}
+  assert-no-pytest-plugin-declarations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-no-pytest-plugin-declarations
+      - name: assert-no-pytest-plugin-declarations
+        run: >-
+          assert-no-pytest-plugin-declarations
+          --verbose
+          ${{ github.workspace }}/test
   assert-one-assert-per-pytest:
     runs-on: ubuntu-latest
     steps:
@@ -68,6 +100,71 @@ jobs:
       - name: assert-one-assert-per-pytest
         run: >-
           assert-one-assert-per-pytest
+          --verbose
+          ${{ github.workspace }}/test
+  assert-pytest-class-holds-state:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-pytest-class-holds-state
+      - name: assert-pytest-class-holds-state
+        run: >-
+          assert-pytest-class-holds-state
+          --verbose
+          ${{ github.workspace }}/test
+  assert-pytest-fixture-is-requested:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-pytest-fixture-is-requested -e .
+      - name: assert-pytest-fixture-is-requested
+        run: >-
+          PYTHONPATH=lib
+          assert-pytest-fixture-is-requested
+          --verbose
+          test
+  assert-pytest-fixture-name-is-needed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-pytest-fixture-name-is-needed
+      - name: assert-pytest-fixture-name-is-needed
+        run: >-
+          assert-pytest-fixture-name-is-needed
+          --verbose
+          ${{ github.workspace }}/test
+  assert-pytest-test-can-fail:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-pytest-test-can-fail
+      - name: assert-pytest-test-can-fail
+        run: >-
+          assert-pytest-test-can-fail
           --verbose
           ${{ github.workspace }}/test
   assert-python-definition-is-used:
@@ -86,6 +183,27 @@ jobs:
           assert-python-definition-is-used
           src
           --search-in src
+          --search-in test
+          --search-in lib
+          --verbose
+  assert-python-definition-is-used-in-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install assert-python-definition-is-used
+      - name: assert-python-definition-is-used-in-tests
+        run: >-
+          assert-python-definition-is-used
+          test
+          lib
+          --assume-used-decorated-with pytest.fixture
+          --assume-used-matching 'test_*,Test*,pytest_*'
           --search-in test
           --search-in lib
           --verbose
@@ -251,11 +369,18 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs:
+      - assert-every-dataclass-field-is-read
       - assert-no-comments
       - assert-no-inline-directives
       - assert-no-linter-config-files
+      - assert-no-pytest-plugin-declarations
       - assert-one-assert-per-pytest
+      - assert-pytest-class-holds-state
+      - assert-pytest-fixture-is-requested
+      - assert-pytest-fixture-name-is-needed
+      - assert-pytest-test-can-fail
       - assert-python-definition-is-used
+      - assert-python-definition-is-used-in-tests
       - e2e-tests
       - integration-tests
       - jscpd-src
@@ -264,6 +389,7 @@ jobs:
       - mypy-test
       - pylint-src
       - pylint-test
+      - summarize-commits
       - test-action
       - unit-tests
       - yamllint
@@ -303,6 +429,17 @@ jobs:
         run: |
           git tag -f latest
           git push origin latest --force
+  summarize-commits:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions/summarize-commits
+      - name: Summarize pushed commits
+        uses: ./.github/actions/summarize-commits
   test-action:
     env:
       LIBCLANG: /usr/lib/llvm-23/lib/libclang-23.so.1

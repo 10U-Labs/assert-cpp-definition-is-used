@@ -56,8 +56,8 @@ if TYPE_CHECKING:
     from assert_cpp_definition_is_used.scanner import Progress
 
 
-@pytest.fixture(name="virtual_filesystem", autouse=True)
-def virtual_filesystem_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def virtual_filesystem(monkeypatch: pytest.MonkeyPatch) -> None:
     path = SimpleNamespace(
         abspath=lambda name: posixpath.normpath(posixpath.join(WORK, name)),
         basename=posixpath.basename,
@@ -79,8 +79,8 @@ def virtual_filesystem_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bindings, "os", system)
 
 
-@pytest.fixture(name="fixed_release", autouse=True)
-def fixed_release_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def fixed_release(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shards, "version", lambda _name: RELEASE)
 
 
@@ -97,13 +97,13 @@ def memory_disk_fixture(monkeypatch: pytest.MonkeyPatch) -> MemoryFiles:
     return memory
 
 
-@pytest.fixture(name="memory_files")
-def memory_files_fixture(memory_disk: MemoryFiles) -> dict[str, str]:
+@pytest.fixture
+def memory_files(memory_disk: MemoryFiles) -> dict[str, str]:
     return memory_disk.files
 
 
-@pytest.fixture(name="database_holds")
-def database_holds_fixture(monkeypatch: pytest.MonkeyPatch) -> DatabaseHolds:
+@pytest.fixture
+def database_holds(monkeypatch: pytest.MonkeyPatch) -> DatabaseHolds:
     def holds(entries: object) -> None:
         def opened(*_args: object, **_kwargs: object) -> nullcontext[None]:
             return nullcontext()
@@ -114,8 +114,8 @@ def database_holds_fixture(monkeypatch: pytest.MonkeyPatch) -> DatabaseHolds:
     return holds
 
 
-@pytest.fixture(name="reading_raises")
-def reading_raises_fixture(monkeypatch: pytest.MonkeyPatch) -> ReadingRaises:
+@pytest.fixture
+def reading_raises(monkeypatch: pytest.MonkeyPatch) -> ReadingRaises:
     def raises(error: Exception) -> None:
         def refuse(*_args: object, **_kwargs: object) -> None:
             raise error
@@ -125,8 +125,8 @@ def reading_raises_fixture(monkeypatch: pytest.MonkeyPatch) -> ReadingRaises:
     return raises
 
 
-@pytest.fixture(name="install")
-def install_fixture(monkeypatch: pytest.MonkeyPatch) -> Install:
+@pytest.fixture
+def install(monkeypatch: pytest.MonkeyPatch) -> Install:
     def installs(
         files: Iterable[str], links: Mapping[str, str] | None = None, path: Sequence[str] = ()
     ) -> Installed:
@@ -145,8 +145,8 @@ def install_fixture(monkeypatch: pytest.MonkeyPatch) -> Install:
     return installs
 
 
-@pytest.fixture(name="bindings_at")
-def bindings_at_fixture(monkeypatch: pytest.MonkeyPatch) -> BindingsAt:
+@pytest.fixture
+def bindings_at(monkeypatch: pytest.MonkeyPatch) -> BindingsAt:
     def found(folder: str | None) -> type[FakeConfig]:
         cindex = fake_cindex()
         finder = SimpleNamespace(find=lambda _requested: folder, use=lambda _folder: cindex)
@@ -175,10 +175,8 @@ def libclang_answers_fixture(monkeypatch: pytest.MonkeyPatch) -> LibclangAnswers
     return answers
 
 
-@pytest.fixture(name="libclang_answers_to_newer_bindings")
-def libclang_answers_to_newer_bindings_fixture(
-    libclang_answers: LibclangAnswers,
-) -> LibclangAnswers:
+@pytest.fixture
+def libclang_answers_to_newer_bindings(libclang_answers: LibclangAnswers) -> LibclangAnswers:
     def answers(template: object, binary: int, unary: int) -> ModuleType:
         cindex = libclang_answers(template, binary, unary)
         vars(cindex).update(Cursor=SimpleNamespace(from_result=lambda result, _argument: result))
@@ -197,8 +195,8 @@ def parses_fixture(monkeypatch: pytest.MonkeyPatch) -> Parses:
     return parses
 
 
-@pytest.fixture(name="pools")
-def pools_fixture(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
+@pytest.fixture
+def pools(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
     created: list[FakePool] = []
 
     def opener(kind: str) -> Callable[..., FakePool]:
@@ -220,8 +218,8 @@ def pools_fixture(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
     return created
 
 
-@pytest.fixture(name="stalls")
-def stalls_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def stalls(monkeypatch: pytest.MonkeyPatch) -> None:
     stalled_once: list[bool] = []
 
     def stalled(futures: Iterable[Future[Outcome]], **options: Any) -> tuple[set[Any], set[Any]]:
@@ -233,8 +231,8 @@ def stalls_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scanner, "wait", stalled)
 
 
-@pytest.fixture(name="database_lists")
-def database_lists_fixture(monkeypatch: pytest.MonkeyPatch) -> DatabaseLists:
+@pytest.fixture
+def database_lists(monkeypatch: pytest.MonkeyPatch) -> DatabaseLists:
     def lists(units: list[Unit]) -> list[tuple[str, list[str], list[str]]]:
         reads: list[tuple[str, list[str], list[str]]] = []
 
@@ -274,8 +272,8 @@ def scan_finds_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanFinds:
     return finds
 
 
-@pytest.fixture(name="scan_breaks")
-def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
+@pytest.fixture
+def scan_breaks(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
     def breaks(plan: Plan, message: str) -> None:
         def scanned(*_arguments: object) -> Scan:
             raise ScanError(message)
@@ -286,8 +284,8 @@ def scan_breaks_fixture(monkeypatch: pytest.MonkeyPatch) -> ScanBreaks:
     return breaks
 
 
-@pytest.fixture(name="shard_run")
-def shard_run_fixture(scan_finds: ScanFinds, run_cli: RunCli) -> ShardRun:
+@pytest.fixture
+def shard_run(scan_finds: ScanFinds, run_cli: RunCli) -> ShardRun:
     def runs(result: Scan, *flags: str) -> Ran:
         request = Request(
             libclang=LIBCLANG,
