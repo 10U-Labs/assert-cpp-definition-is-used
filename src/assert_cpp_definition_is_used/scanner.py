@@ -26,6 +26,7 @@ from .facts import (
     Definition,
     Ledger,
     Scan,
+    Seen,
     Site,
 )
 
@@ -391,7 +392,7 @@ def unresolved_name(spellings: Sequence[str]) -> str | None:
 
 @dataclass
 class Caches:
-    seen: set[tuple[str, str, int, int]] = field(default_factory=set)
+    seen: set[Seen] = field(default_factory=set)
     targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
     constexpr: dict[str, bool] = field(default_factory=dict)
     paths: dict[str, str] = field(default_factory=dict)
@@ -553,7 +554,7 @@ class Walker:
         key = self._key(cursor, usr)
         path = self._path(cursor)
         location = cursor.location
-        seen = (key, path, location.line, location.column)
+        seen = (key, path, location.line, location.column, cursor.is_definition())
         if seen in self.caches.seen:
             self.ledger.reuse(seen, path)
             return

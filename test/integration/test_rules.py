@@ -13,6 +13,7 @@ from test_trees import (
     DESTRUCTOR,
     GUARD,
     KINDS,
+    MACRO,
     MUTUAL,
     OVERLOADS,
     REDECLARED,
@@ -109,6 +110,11 @@ class TestReachability:
         assert stdout_of(CONSTANT_TABLE, RUN) == (
             "src/main.cpp:1:15: variable kPrimes is reached from no root\n"
         )
+
+    def test_what_a_macro_both_declares_and_defines_leaves_nothing_dead(
+        self, exit_code_of: ExitCodeOf
+    ) -> None:
+        assert exit_code_of(MACRO, RUN) == EXIT_SUCCESS
 
     def test_reports_each_kind_of_definition(self, stdout_of: StdoutOf) -> None:
         assert stdout_of(KINDS, RUN) == KINDS_FINDINGS

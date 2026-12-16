@@ -31,11 +31,11 @@ HEADER = "/work/src/shape.h"
 SOURCE = "/work/src/main.cpp"
 LISTED = "/work/src/members.inc"
 START = Site("a.cpp", 1, 2, "start")
-PING = ("c:@F@ping", HEADER, 1, 6)
-PONG = ("c:@F@pong", SOURCE, 2, 6)
-SHAPE = ("c:@S@Shape", HEADER, 3, 8)
-SQUARE = ("c:@S@Square", HEADER, 9, 8)
-AREA = ("c:@S@Shape@F@area", LISTED, 1, 7)
+PING = ("c:@F@ping", HEADER, 1, 6, True)
+PONG = ("c:@F@pong", SOURCE, 2, 6, True)
+SHAPE = ("c:@S@Shape", HEADER, 3, 8, True)
+SQUARE = ("c:@S@Square", HEADER, 9, 8, True)
+AREA = ("c:@S@Shape@F@area", LISTED, 1, 7, True)
 SQUARE_AND_AREA = {"c:@S@Square", "c:@S@Shape@F@area"}
 
 

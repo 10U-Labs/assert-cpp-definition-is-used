@@ -21,6 +21,7 @@ DEPENDENT = {"src/main.cpp": "dependent/main.cpp"}
 DATA_MEMBER = {"src/main.cpp": "data_member/main.cpp"}
 BINDING = {"src/main.cpp": "binding/main.cpp"}
 GUARD = {"include/clock.h": "guard/clock.h", "src/main.cpp": "guard/main.cpp"}
+MACRO = {"src/main.cpp": "macro/main.cpp"}
 KINDS = {"src/main.cpp": "kinds/main.cpp"}
 FLAG_ENUM = {"src/main.cpp": "flag_enum/main.cpp"}
 SUGAR = {"src/main.cpp": "sugar/main.cpp"}

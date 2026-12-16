@@ -302,6 +302,16 @@ class TestDefinitions:
         again = entity(K.FUNCTION_DECL, "ping", reference(K.CALL_EXPR, PONG))
         assert "c:@ping" not in _walked(entity(K.FUNCTION_DECL, "ping"), again).graph.edges
 
+    def test_a_definition_at_the_place_of_its_declaration_is_walked(self) -> None:
+        defined = entity(K.FUNCTION_DECL, "ping", reference(K.CALL_EXPR, PONG), definition=True)
+        walked = _walked(entity(K.FUNCTION_DECL, "ping"), defined)
+        assert walked.graph.edges["c:@ping"] == {"c:@pong"}
+
+    def test_a_definition_met_twice_at_one_place_is_walked_once(self) -> None:
+        first = entity(K.FUNCTION_DECL, "ping", definition=True)
+        again = entity(K.FUNCTION_DECL, "ping", reference(K.CALL_EXPR, PONG), definition=True)
+        assert "c:@ping" not in _walked(first, again).graph.edges
+
     def test_files_each_entity_under_its_spelling(self) -> None:
         whole = entity(K.FUNCTION_DECL, "area", usr="c:@F@area#I#", definition=True)
         real = entity(K.FUNCTION_DECL, "area", usr="c:@F@area#d#", definition=True)

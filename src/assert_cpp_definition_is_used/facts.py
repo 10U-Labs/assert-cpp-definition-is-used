@@ -18,7 +18,7 @@ GRAPH_TABLES = frozenset({EDGES, FALLBACKS, NAMES})
 
 Fact = tuple[str, str, Any]
 Span = tuple[int, int]
-Seen = tuple[str, str, int, int]
+Seen = tuple[str, str, int, int, bool]
 
 
 @dataclass(frozen=True)
