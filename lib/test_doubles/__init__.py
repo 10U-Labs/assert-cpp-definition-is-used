@@ -63,6 +63,7 @@ class FakeLocation:
     file: str | None = SOURCE
     line: int = 1
     column: int = 1
+    is_in_system_header: bool = False
 
 
 @dataclass(frozen=True)

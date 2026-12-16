@@ -50,8 +50,8 @@ src/main.cpp:13:5: variable geo::tally is reached from no root
 """
 
 GUARD_FINDINGS = """\
-src/main.cpp:23:9: data member Holder::spare is reached from no root
-src/main.cpp:24:9: data member Holder::clock is reached from no root
+src/main.cpp:24:9: data member Holder::spare is reached from no root
+src/main.cpp:26:8: data member Holder::label is reached from no root
 """
 
 
@@ -139,7 +139,12 @@ class TestCallsTheCompilerMakes:
     def test_a_member_whose_type_has_only_a_destructor_is_alive(self, stdout_of: StdoutOf) -> None:
         assert "Holder::closer" not in stdout_of(GUARD, RUN)
 
-    def test_only_members_whose_construction_runs_no_code_of_the_trees_are_dead(
+    def test_a_member_whose_type_is_defined_outside_the_trees_is_alive(
+        self, stdout_of: StdoutOf
+    ) -> None:
+        assert "Holder::clock" not in stdout_of(GUARD, RUN)
+
+    def test_only_members_whose_construction_runs_no_code_of_the_project_are_dead(
         self, stdout_of: StdoutOf
     ) -> None:
         assert stdout_of(GUARD, RUN) == GUARD_FINDINGS

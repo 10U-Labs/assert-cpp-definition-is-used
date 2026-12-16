@@ -346,12 +346,16 @@ Some calls appear in no source text. These rules cover them:
   and a constructor is often called from inside a standard template such
   as `std::make_unique`.
 - When a class is reachable, so is each data member whose type runs code
-  of the checked trees when it is built or torn down: a class defined in
-  the trees whose default constructor or destructor is written out, not
-  implicit or `= default`. A scope guard such as `LocalNameFrame names_;`
-  does its work by being built, so it is used though nothing names it. A
-  member whose type comes from outside the trees, such as `std::string`,
-  is used only when something references it.
+  of the project when it is built or torn down: a class whose default
+  constructor or destructor is written out, not implicit or `= default`,
+  whether it is defined inside the checked trees or outside them. A scope
+  guard such as `LocalNameFrame names_;` does its work by being built, so
+  it is used though nothing names it. A member whose type comes from a
+  system header outside the trees, such as `std::string`, is used only
+  when something references it. clang takes a header for a system one
+  when it finds it through `-isystem` or among its own, so include a
+  third-party library with `-isystem` to have its unused members
+  reported too.
 - When a reachable function is a coroutine, so are its promise type and
   the members of it the compiler calls: `get_return_object`,
   `initial_suspend`, `final_suspend`, `return_void`, `return_value`,

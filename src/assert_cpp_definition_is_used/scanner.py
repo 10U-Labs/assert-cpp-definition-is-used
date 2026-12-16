@@ -436,6 +436,11 @@ def _runs_code(cursor: Cursor) -> bool:
     return built and not cursor.is_default_method()
 
 
+def _in_system_header(cursor: Cursor) -> bool:
+    location: Any = cursor.location
+    return bool(location.is_in_system_header)
+
+
 class Walker:
     def __init__(self, request: Request, library: Library, store: Store | None = None) -> None:
         self.request = request
@@ -596,7 +601,9 @@ class Walker:
         if _kind(member) != "FIELD_DECL":
             return False
         holder = self._class_of(member.type)
-        if holder is None or not within(self._path(holder), self.request.trees):
+        if holder is None:
+            return False
+        if _in_system_header(holder) and not within(self._path(holder), self.request.trees):
             return False
         key = self._key(holder, holder.get_usr())
         known = self.caches.guards.get(key)

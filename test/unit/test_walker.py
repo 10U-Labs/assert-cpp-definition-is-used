@@ -726,9 +726,19 @@ class TestGuardMembers:
     def test_a_member_function_does_not_make_a_guard(self) -> None:
         assert "c:@FrameGuard" not in _holding(_guard(entity(K.CXX_METHOD, "push"))).graph.edges
 
-    def test_a_guard_outside_the_trees_is_not_reached(self) -> None:
+    def test_a_guard_outside_the_trees_is_reached(self) -> None:
         guard = _guard(entity(K.DESTRUCTOR, "~LocalNameFrame"), at=FakeLocation(OUTSIDE))
+        assert _holding(guard).graph.edges["c:@FrameGuard"] == {"c:@member0"}
+
+    def test_a_guard_from_a_system_header_is_not_reached(self) -> None:
+        at = FakeLocation(OUTSIDE, is_in_system_header=True)
+        guard = _guard(entity(K.DESTRUCTOR, "~LocalNameFrame"), at=at)
         assert "c:@FrameGuard" not in _holding(guard).graph.edges
+
+    def test_a_guard_from_a_system_header_in_the_trees_is_reached(self) -> None:
+        at = FakeLocation(HEADER, is_in_system_header=True)
+        guard = _guard(entity(K.DESTRUCTOR, "~LocalNameFrame"), at=at)
+        assert _holding(guard).graph.edges["c:@FrameGuard"] == {"c:@member0"}
 
     def test_a_member_of_no_class_type_is_not_reached(self) -> None:
         assert "c:@FrameGuard" not in _holding(None).graph.edges

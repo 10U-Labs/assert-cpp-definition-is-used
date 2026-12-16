@@ -1,4 +1,5 @@
 #include "clock.h"
+#include "text.h"
 
 int depth = 0;
 struct Frame {
@@ -22,6 +23,7 @@ struct Holder {
   Plain plain;
   Plain spare;
   Clock clock;
+  Text label;
 };
 int main() {
   Holder holder(1);
