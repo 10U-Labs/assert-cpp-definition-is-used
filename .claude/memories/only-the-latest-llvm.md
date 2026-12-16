@@ -14,7 +14,7 @@ was 23 on 2026-12-15. There is no matrix over LLVM versions.
 `e2e-tests` matrix that also ran LLVM 22.
 
 **How to apply:** do not add an older LLVM to a job or propose work to support
-one. When a newer LLVM comes out, change the `LLVM` value in the `action`,
-`e2e-tests` and `integration-tests` jobs and the version the README names,
+one. When a newer LLVM comes out, change the `LLVM` value in the `e2e-tests`,
+`integration-tests` and `test-action` jobs and the version the README names,
 rather than adding a second one beside it. The checks still run only in CI, as
 [[nothing-local-everything-ci]] says.

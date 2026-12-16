@@ -3,110 +3,6 @@ concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
 jobs:
-  action:
-    env:
-      LIBCLANG: /usr/lib/llvm-23/lib/libclang-23.so.1
-      LLVM: "23"
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - name: Install LLVM ${{ env.LLVM }} with its Python bindings
-        run: |
-          CODENAME=$(lsb_release -cs)
-          REPO="https://apt.llvm.org/$CODENAME/"
-          SUITE="llvm-toolchain-$CODENAME-$LLVM"
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
-          echo "deb $REPO $SUITE main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt-get update
-          sudo apt-get install --yes \
-            "libclang1-$LLVM" "libclang-common-$LLVM-dev" "python3-clang-$LLVM"
-      - name: Lay out the clean and mutual samples
-        run: |
-          unit='[{"directory": "%s", "file": "main.cpp", "arguments": %s}]\n'
-          for sample in clean mutual; do
-            tree="$PWD/step/$sample"
-            mkdir -p "$tree/build"
-            cp "test/e2e/samples/$sample/main.cpp" "$tree/"
-            printf "$unit" "$tree" '["c++", "-c", "main.cpp"]' \
-              > "$tree/build/compile_commands.json"
-          done
-      - name: Run the action with inputs the shell must not run
-        uses: ./
-        with:
-          build-dir: step/clean/build
-          exclude: "x'; touch pwned-by-eval; echo '$(touch pwned-by-expansion)"
-          libclang: ${{ env.LIBCLANG }}
-          trees: step/clean
-          verbose: true
-      - name: Assert no input ran as a command
-        run: |
-          test ! -e pwned-by-eval
-          test ! -e pwned-by-expansion
-      - name: Fill a cache over the clean sample
-        uses: ./
-        with:
-          build-dir: step/clean/build
-          cache: step/cache
-          libclang: ${{ env.LIBCLANG }}
-          trees: step/clean
-      - name: Reuse the cache over the clean sample
-        uses: ./
-        with:
-          build-dir: step/clean/build
-          cache: step/cache
-          libclang: ${{ env.LIBCLANG }}
-          trees: step/clean
-          verbose: true
-      - name: Assert the cache kept the unit it reused
-        run: test -n "$(ls step/cache/units)"
-      - continue-on-error: true
-        id: dead
-        name: Run the action over a dead cycle
-        uses: ./
-        with:
-          build-dir: step/mutual/build
-          libclang: ${{ env.LIBCLANG }}
-          trees: step/mutual
-      - if: steps.dead.outcome != 'failure'
-        name: Fail unless the dead cycle failed its step
-        run: exit 1
-      - name: Run the action with two space-separated roots
-        uses: ./
-        with:
-          build-dir: step/mutual/build
-          libclang: ${{ env.LIBCLANG }}
-          roots: "::main ::ping"
-          trees: step/mutual
-      - name: Save the first shard of the dead cycle
-        uses: ./
-        with:
-          build-dir: step/mutual/build
-          libclang: ${{ env.LIBCLANG }}
-          save: step/shard-1.json
-          shard: 1/2
-          trees: step/mutual
-      - name: Save the second shard of the dead cycle
-        uses: ./
-        with:
-          build-dir: step/mutual/build
-          libclang: ${{ env.LIBCLANG }}
-          save: step/shard-2.json
-          shard: 2/2
-          trees: step/mutual
-      - name: Merge the shards with no build directory or libclang
-        uses: ./
-        with:
-          merge: step/shard-*.json
-          trees: step/mutual
-          verbose: true
-          warn-only: true
   assert-no-comments:
     runs-on: ubuntu-latest
     steps:
@@ -355,7 +251,6 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs:
-      - action
       - assert-no-comments
       - assert-no-inline-directives
       - assert-no-linter-config-files
@@ -369,6 +264,7 @@ jobs:
       - mypy-test
       - pylint-src
       - pylint-test
+      - test-action
       - unit-tests
       - yamllint
     permissions:
@@ -407,6 +303,110 @@ jobs:
         run: |
           git tag -f latest
           git push origin latest --force
+  test-action:
+    env:
+      LIBCLANG: /usr/lib/llvm-23/lib/libclang-23.so.1
+      LLVM: "23"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install LLVM ${{ env.LLVM }} with its Python bindings
+        run: |
+          CODENAME=$(lsb_release -cs)
+          REPO="https://apt.llvm.org/$CODENAME/"
+          SUITE="llvm-toolchain-$CODENAME-$LLVM"
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb $REPO $SUITE main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install --yes \
+            "libclang1-$LLVM" "libclang-common-$LLVM-dev" "python3-clang-$LLVM"
+      - name: Lay out the clean and mutual samples
+        run: |
+          unit='[{"directory": "%s", "file": "main.cpp", "arguments": %s}]\n'
+          for sample in clean mutual; do
+            tree="$PWD/step/$sample"
+            mkdir -p "$tree/build"
+            cp "test/e2e/samples/$sample/main.cpp" "$tree/"
+            printf "$unit" "$tree" '["c++", "-c", "main.cpp"]' \
+              > "$tree/build/compile_commands.json"
+          done
+      - name: Run the action with inputs the shell must not run
+        uses: ./
+        with:
+          build-dir: step/clean/build
+          exclude: "x'; touch pwned-by-eval; echo '$(touch pwned-by-expansion)"
+          libclang: ${{ env.LIBCLANG }}
+          trees: step/clean
+          verbose: true
+      - name: Assert no input ran as a command
+        run: |
+          test ! -e pwned-by-eval
+          test ! -e pwned-by-expansion
+      - name: Fill a cache over the clean sample
+        uses: ./
+        with:
+          build-dir: step/clean/build
+          cache: step/cache
+          libclang: ${{ env.LIBCLANG }}
+          trees: step/clean
+      - name: Reuse the cache over the clean sample
+        uses: ./
+        with:
+          build-dir: step/clean/build
+          cache: step/cache
+          libclang: ${{ env.LIBCLANG }}
+          trees: step/clean
+          verbose: true
+      - name: Assert the cache kept the unit it reused
+        run: test -n "$(ls step/cache/units)"
+      - continue-on-error: true
+        id: dead
+        name: Run the action over a dead cycle
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          libclang: ${{ env.LIBCLANG }}
+          trees: step/mutual
+      - if: steps.dead.outcome != 'failure'
+        name: Fail unless the dead cycle failed its step
+        run: exit 1
+      - name: Run the action with two space-separated roots
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          libclang: ${{ env.LIBCLANG }}
+          roots: "::main ::ping"
+          trees: step/mutual
+      - name: Save the first shard of the dead cycle
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          libclang: ${{ env.LIBCLANG }}
+          save: step/shard-1.json
+          shard: 1/2
+          trees: step/mutual
+      - name: Save the second shard of the dead cycle
+        uses: ./
+        with:
+          build-dir: step/mutual/build
+          libclang: ${{ env.LIBCLANG }}
+          save: step/shard-2.json
+          shard: 2/2
+          trees: step/mutual
+      - name: Merge the shards with no build directory or libclang
+        uses: ./
+        with:
+          merge: step/shard-*.json
+          trees: step/mutual
+          verbose: true
+          warn-only: true
   unit-tests:
     runs-on: ubuntu-latest
     steps:
